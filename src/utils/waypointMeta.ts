@@ -1,0 +1,334 @@
+import { MapLayerId, WaypointCategory } from '../types/gpx';
+
+export const SEGMENT_COLORS = [
+  '#0f766e', // teal-700
+  '#ea580c', // orange-600
+  '#2563eb', // blue-600
+  '#9333ea', // purple-600
+  '#dc2626', // red-600
+  '#16a34a', // green-600
+  '#d97706', // amber-600
+  '#db2777', // pink-600
+  '#0891b2', // cyan-600
+  '#4f46e5', // indigo-600
+];
+
+export interface WaypointMeta {
+  category: WaypointCategory;
+  label: string;
+  shortLabel: string;
+  defaultName: string;
+  group: 'signage' | 'logistics';
+  color: string;
+  bgColor: string;
+  gpxSym: string;
+  gpxType: string;
+  svgInner: string;
+  shape: 'circle' | 'sign_square' | 'sign_circle';
+}
+
+export const WAYPOINT_META: Record<WaypointCategory, WaypointMeta> = {
+  // === Signalétique aux embranchements ===
+  sign_left: {
+    category: 'sign_left',
+    label: 'Flèche à gauche',
+    shortLabel: 'Gauche',
+    defaultName: 'Tourner à gauche',
+    group: 'signage',
+    color: '#ffffff',
+    bgColor: '#1d4ed8',
+    gpxSym: 'Left',
+    gpxType: 'Signalétique - Flèche gauche',
+    shape: 'sign_square',
+    svgInner:
+      '<path d="M18 12H7M7 12l5-5M7 12l5 5" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
+  },
+  sign_right: {
+    category: 'sign_right',
+    label: 'Flèche à droite',
+    shortLabel: 'Droite',
+    defaultName: 'Tourner à droite',
+    group: 'signage',
+    color: '#ffffff',
+    bgColor: '#1d4ed8',
+    gpxSym: 'Right',
+    gpxType: 'Signalétique - Flèche droite',
+    shape: 'sign_square',
+    svgInner:
+      '<path d="M6 12h11M17 12l-5-5M17 12l-5 5" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
+  },
+  sign_straight: {
+    category: 'sign_straight',
+    label: 'Flèche tout droit',
+    shortLabel: 'Tout droit',
+    defaultName: 'Continuer tout droit',
+    group: 'signage',
+    color: '#ffffff',
+    bgColor: '#1d4ed8',
+    gpxSym: 'Straight',
+    gpxType: 'Signalétique - Tout droit',
+    shape: 'sign_square',
+    svgInner:
+      '<path d="M12 18V6M12 6l-5 5M12 6l5 5" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
+  },
+  sign_no_entry: {
+    category: 'sign_no_entry',
+    label: 'Sens interdit / Barrage',
+    shortLabel: 'Sens interdit',
+    defaultName: 'Sens interdit (rubalise)',
+    group: 'signage',
+    color: '#ffffff',
+    bgColor: '#dc2626',
+    gpxSym: 'Danger',
+    gpxType: 'Signalétique - Sens interdit',
+    shape: 'sign_circle',
+    svgInner:
+      '<rect x="5" y="10" width="14" height="4" rx="1.2" fill="currentColor"/>',
+  },
+  sign_uturn: {
+    category: 'sign_uturn',
+    label: 'Demi-tour / Épingle',
+    shortLabel: 'Demi-tour',
+    defaultName: 'Demi-tour',
+    group: 'signage',
+    color: '#ffffff',
+    bgColor: '#7c3aed',
+    gpxSym: 'U-Turn',
+    gpxType: 'Signalétique - Demi-tour',
+    shape: 'sign_square',
+    svgInner:
+      '<path d="M16 18v-7a4 4 0 0 0-8 0v4M8 15l-3-3M8 15l3-3" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
+  },
+
+  // === Logistique de course ===
+  start: {
+    category: 'start',
+    label: 'Départ',
+    shortLabel: 'Départ',
+    defaultName: 'Départ',
+    group: 'logistics',
+    color: '#ffffff',
+    bgColor: '#16a34a',
+    gpxSym: 'Flag, Green',
+    gpxType: 'Départ',
+    shape: 'circle',
+    svgInner:
+      '<path d="M7 19V5m0 0l10 3.5L7 12" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="currentColor" fill-opacity="0.25"/>',
+  },
+  finish: {
+    category: 'finish',
+    label: 'Arrivée',
+    shortLabel: 'Arrivée',
+    defaultName: 'Arrivée',
+    group: 'logistics',
+    color: '#ffffff',
+    bgColor: '#0f172a',
+    gpxSym: 'Flag, Red',
+    gpxType: 'Arrivée',
+    shape: 'circle',
+    svgInner:
+      '<path d="M6 19V5m0 0h11l-2.5 4L17 13H6" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="currentColor" fill-opacity="0.2"/>',
+  },
+  aid_water: {
+    category: 'aid_water',
+    label: 'Ravitaillement liquide',
+    shortLabel: 'Ravito eau',
+    defaultName: 'Ravitaillement liquide',
+    group: 'logistics',
+    color: '#ffffff',
+    bgColor: '#0284c7',
+    gpxSym: 'Drinking Water',
+    gpxType: 'Ravitaillement liquide',
+    shape: 'circle',
+    svgInner:
+      '<path d="M12 4.5s5.5 6.2 5.5 10a5.5 5.5 0 1 1-11 0c0-3.8 5.5-10 5.5-10z" stroke="currentColor" stroke-width="2" fill="currentColor" fill-opacity="0.28"/>',
+  },
+  aid_food: {
+    category: 'aid_food',
+    label: 'Ravitaillement solide',
+    shortLabel: 'Ravito complet',
+    defaultName: 'Ravitaillement solide',
+    group: 'logistics',
+    color: '#ffffff',
+    bgColor: '#ea580c',
+    gpxSym: 'Food',
+    gpxType: 'Ravitaillement solide',
+    shape: 'circle',
+    svgInner:
+      '<path d="M7 5v5a2.5 2.5 0 0 0 5 0V5M9.5 5v14M16 5v14m0-14c2 0 3 2 3 4.5S18 13 16 13" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
+  },
+  marshal: {
+    category: 'marshal',
+    label: 'Signaleur / Bénévole',
+    shortLabel: 'Signaleur',
+    defaultName: 'Poste signaleur',
+    group: 'logistics',
+    color: '#1e293b',
+    bgColor: '#facc15',
+    gpxSym: 'Information',
+    gpxType: 'Signaleur',
+    shape: 'circle',
+    svgInner:
+      '<circle cx="12" cy="7.5" r="2.5" fill="currentColor"/><path d="M7.5 18.5v-3.5a4.5 4.5 0 0 1 9 0v3.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" fill="none"/>',
+  },
+  cutoff: {
+    category: 'cutoff',
+    label: 'Barrière horaire',
+    shortLabel: 'Barrière H.',
+    defaultName: 'Barrière horaire',
+    group: 'logistics',
+    color: '#ffffff',
+    bgColor: '#b91c1c',
+    gpxSym: 'Bell',
+    gpxType: 'Barrière horaire',
+    shape: 'circle',
+    svgInner:
+      '<circle cx="12" cy="12" r="6.5" stroke="currentColor" stroke-width="2" fill="none"/><path d="M12 8.5V12l2.5 2" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/>',
+  },
+  medical: {
+    category: 'medical',
+    label: 'Poste de secours',
+    shortLabel: 'Secours',
+    defaultName: 'Poste de secours',
+    group: 'logistics',
+    color: '#ffffff',
+    bgColor: '#e11d48',
+    gpxSym: 'Medical Facility',
+    gpxType: 'Secours',
+    shape: 'circle',
+    svgInner:
+      '<path d="M12 6.5v11M6.5 12h11" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"/>',
+  },
+  danger: {
+    category: 'danger',
+    label: 'Danger / Traversée route',
+    shortLabel: 'Danger',
+    defaultName: 'Point dangereux',
+    group: 'logistics',
+    color: '#1e293b',
+    bgColor: '#fb923c',
+    gpxSym: 'Danger Area',
+    gpxType: 'Danger',
+    shape: 'circle',
+    svgInner:
+      '<path d="M12 5L4.5 18h15L12 5z" stroke="currentColor" stroke-width="2" stroke-linejoin="round" fill="none"/><path d="M12 10v3.5M12 16v.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>',
+  },
+  checkpoint: {
+    category: 'checkpoint',
+    label: 'Point de contrôle / POI',
+    shortLabel: 'Contrôle',
+    defaultName: 'Point de passage',
+    group: 'logistics',
+    color: '#ffffff',
+    bgColor: '#0f766e',
+    gpxSym: 'Waypoint',
+    gpxType: 'Point de contrôle',
+    shape: 'circle',
+    svgInner:
+      '<circle cx="12" cy="10.5" r="3" fill="currentColor"/><path d="M12 19.5s6-5 6-9a6 6 0 1 0-12 0c0 4 6 9 6 9z" stroke="currentColor" stroke-width="1.8" fill="none"/>',
+  },
+};
+
+export const SIGNAGE_CATEGORIES: WaypointCategory[] = [
+  'sign_left',
+  'sign_right',
+  'sign_straight',
+  'sign_no_entry',
+  'sign_uturn',
+];
+
+export const LOGISTICS_CATEGORIES: WaypointCategory[] = [
+  'start',
+  'finish',
+  'aid_water',
+  'aid_food',
+  'marshal',
+  'cutoff',
+  'medical',
+  'danger',
+  'checkpoint',
+];
+
+export interface MapLayerConfig {
+  id: MapLayerId;
+  name: string;
+  subtitle: string;
+  url: string;
+  attribution: string;
+  maxZoom: number;
+  maxNativeZoom?: number;
+}
+
+export const MAP_LAYERS: Record<MapLayerId, MapLayerConfig> = {
+  ign_plan: {
+    id: 'ign_plan',
+    name: 'Plan IGN v2 (France)',
+    subtitle: 'Sentiers, routes & reliefs — Gratuit Géoplateforme',
+    url: 'https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2&STYLE=normal&FORMAT=image/png&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}',
+    attribution: '&copy; IGN — Géoplateforme (Licence Ouverte)',
+    maxZoom: 19,
+    maxNativeZoom: 18,
+  },
+  opentopomap: {
+    id: 'opentopomap',
+    name: 'OpenTopoMap (Trail)',
+    subtitle: 'Courbes de niveau & sentiers mondial',
+    url: 'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png',
+    attribution:
+      '&copy; OpenStreetMap contributors, SRTM | Style: &copy; OpenTopoMap (CC-BY-SA)',
+    maxZoom: 18,
+    maxNativeZoom: 17,
+  },
+  osm: {
+    id: 'osm',
+    name: 'OpenStreetMap (Route)',
+    subtitle: 'Carte routière & urbaine standard',
+    url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+    attribution: '&copy; OpenStreetMap contributors',
+    maxZoom: 19,
+    maxNativeZoom: 19,
+  },
+  cyclosm: {
+    id: 'cyclosm',
+    name: 'CyclOSM (Chemins)',
+    subtitle: 'Revêtements, pistes & voies vertes',
+    url: 'https://{s}.tile-cyclosm.openstreetmap.fr/cyclosm/{z}/{x}/{y}.png',
+    attribution: '&copy; OpenStreetMap contributors | CyclOSM',
+    maxZoom: 19,
+    maxNativeZoom: 18,
+  },
+  ign_ortho: {
+    id: 'ign_ortho',
+    name: 'IGN Satellite / Ortho (France)',
+    subtitle: 'Photos aériennes haute résolution — Gratuit',
+    url: 'https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=ORTHOIMAGERY.ORTHOPHOTOS&STYLE=normal&FORMAT=image/jpeg&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}',
+    attribution: '&copy; IGN — Géoplateforme Orthophotos',
+    maxZoom: 19,
+    maxNativeZoom: 19,
+  },
+  esri_sat: {
+    id: 'esri_sat',
+    name: 'Esri Satellite (Monde)',
+    subtitle: 'Imagerie satellite mondiale gratuite',
+    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    attribution: 'Tiles &copy; Esri &mdash; Source: Esri, Maxar, Earthstar Geographics',
+    maxZoom: 19,
+    maxNativeZoom: 18,
+  },
+};
+
+export function createWaypointIconHtml(category: WaypointCategory, selected = false): string {
+  const meta = WAYPOINT_META[category];
+  const ring = selected
+    ? 'box-shadow: 0 0 0 3px #ffffff, 0 0 0 5.5px #0f766e, 0 4px 10px rgba(0,0,0,0.35);'
+    : 'box-shadow: 0 2px 7px rgba(15,23,42,0.35);';
+  const radius = meta.shape === 'sign_square' ? '7px' : '9999px';
+  const border =
+    meta.category === 'sign_no_entry'
+      ? '2.5px solid #ffffff'
+      : '2px solid #ffffff';
+
+  return `<div style="width:28px;height:28px;border-radius:${radius};background:${meta.bgColor};color:${meta.color};border:${border};display:flex;align-items:center;justify-content:center;${ring}transition:transform 0.12s ease;">
+    <svg viewBox="0 0 24 24" width="16" height="16">${meta.svgInner}</svg>
+  </div>`;
+}
