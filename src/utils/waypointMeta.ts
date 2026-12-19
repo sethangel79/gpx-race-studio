@@ -335,6 +335,71 @@ export interface WaypointIconOptions {
   riskLevel?: 'high' | 'medium';
   badgeLabel?: string;
   coveredColors?: string[];
+  incomingBearingDeg?: number;
+  outgoingBearingDeg?: number;
+}
+
+/**
+ * Generates a crisp directional SVG arrow oriented along the true race heading on the map:
+ * - Straight: points exactly along outgoingBearingDeg (0° = North, 90° = East, 180° = South, 270° = West)
+ * - Left / Right: curved bend entering from incomingBearingDeg and pointing out along outgoingBearingDeg
+ * - U-turn: U-turn loop oriented along incomingBearingDeg
+ */
+function buildOrientedSignageSvg(
+  category: WaypointCategory,
+  incomingDeg?: number,
+  outgoingDeg?: number
+): string | null {
+  if (category === 'sign_no_entry') return null;
+  if (incomingDeg === undefined && outgoingDeg === undefined) return null;
+
+  const inDeg = incomingDeg ?? outgoingDeg ?? 0;
+  const outDeg = outgoingDeg ?? incomingDeg ?? 0;
+
+  if (category === 'sign_uturn') {
+    // U-turn path drawn for North (0°) approach, rotated to match runner approach heading
+    return `<g transform="rotate(${inDeg.toFixed(1)} 12 12)">
+      <path d="M15.5 19v-7.5a3.5 3.5 0 0 0-7 0V16.5M8.5 16.5l-2.8-2.8M8.5 16.5l2.8-2.8" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+    </g>`;
+  }
+
+  let diff = ((outDeg - inDeg + 540) % 360) - 180;
+
+  if (category === 'sign_straight' || Math.abs(diff) < 18) {
+    return `<g transform="rotate(${outDeg.toFixed(1)} 12 12)">
+      <path d="M12 19V5.5M12 5.5l-4.8 4.8M12 5.5l4.8 4.8" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+    </g>`;
+  }
+
+  // True-angle bent arrow from incoming approach to outgoing race direction
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const uxIn = Math.sin(toRad(inDeg));
+  const uyIn = -Math.cos(toRad(inDeg));
+  const uxOut = Math.sin(toRad(outDeg));
+  const uyOut = -Math.cos(toRad(outDeg));
+
+  const ex = 12 - uxIn * 7.2;
+  const ey = 12 - uyIn * 7.2;
+  const cx = 12 + uxIn * 1.4;
+  const cy = 12 + uyIn * 1.4;
+  const tx = 12 + uxOut * 7.6;
+  const ty = 12 + uyOut * 7.6;
+
+  const wingLen = 4.9;
+  const w1Rad = toRad(outDeg + 180 - 38);
+  const w2Rad = toRad(outDeg + 180 + 38);
+  const w1x = tx + Math.sin(w1Rad) * wingLen;
+  const w1y = ty - Math.cos(w1Rad) * wingLen;
+  const w2x = tx + Math.sin(w2Rad) * wingLen;
+  const w2y = ty - Math.cos(w2Rad) * wingLen;
+
+  return `<path d="M${ex.toFixed(1)} ${ey.toFixed(1)} Q${cx.toFixed(1)} ${cy.toFixed(
+    1
+  )} ${tx.toFixed(1)} ${ty.toFixed(1)} M${w1x.toFixed(1)} ${w1y.toFixed(
+    1
+  )} L${tx.toFixed(1)} ${ty.toFixed(1)} L${w2x.toFixed(1)} ${w2y.toFixed(
+    1
+  )}" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>`;
 }
 
 export function createWaypointIconHtml(
@@ -376,12 +441,21 @@ export function createWaypointIconHtml(
     </div>`;
   }
 
-  // Course-colored directional arrows!
+  // Course-colored directional arrows (oriented along race bearing!)
   const useCourseColor =
     meta.group === 'signage' &&
     category !== 'sign_no_entry' &&
     Boolean(opts.colorOverride);
   const bg = useCourseColor ? opts.colorOverride! : meta.bgColor;
+
+  const orientedInner =
+    meta.group === 'signage'
+      ? buildOrientedSignageSvg(
+          category,
+          opts.incomingBearingDeg,
+          opts.outgoingBearingDeg
+        )
+      : null;
 
   const ring = selected
     ? 'box-shadow: 0 0 0 3px #ffffff, 0 0 0 5.5px #0f766e, 0 4px 10px rgba(0,0,0,0.35);'
@@ -398,7 +472,7 @@ export function createWaypointIconHtml(
 
   return `<div style="display:flex;flex-direction:column;align-items:center;">
     <div style="width:26px;height:26px;border-radius:${radius};background:${bg};color:${meta.color};border:${border};display:flex;align-items:center;justify-content:center;${ring}transition:transform 0.12s ease;">
-      <svg viewBox="0 0 24 24" width="15" height="15">${meta.svgInner}</svg>
+      <svg viewBox="0 0 24 24" width="16" height="16">${orientedInner ?? meta.svgInner}</svg>
     </div>
     ${labelPill}
   </div>`;

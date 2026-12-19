@@ -15,6 +15,7 @@ import {
   WaypointCategory,
 } from '../types/gpx';
 import {
+  buildMergedTrack,
   computeKmMarkers,
   distanceMeters,
   formatDistance,
@@ -758,51 +759,66 @@ export const RaceMap: React.FC<RaceMapProps> = ({
     }).addTo(group);
   }, [loopSplicePreview]);
 
-  // 5. Render direction arrows along merged track
+  // 5. Render direction arrows along all visible courses
   useEffect(() => {
     const group = arrowsGroupRef.current;
     const map = mapRef.current;
     if (!group || !map) return;
     group.clearLayers();
-    if (!showDirectionArrows || mergedPoints.length < 2) return;
-
-    const totalDist = mergedPoints[mergedPoints.length - 1].cumDist;
-    if (totalDist <= 0) return;
+    if (!showDirectionArrows) return;
 
     const zoom = map.getZoom();
-    // Space arrows visually based on zoom level
     const spacingMeters =
       zoom >= 16 ? 180 : zoom >= 14 ? 420 : zoom >= 12 ? 950 : 2200;
     const bounds = map.getBounds().pad(0.1);
 
-    let nextDist = spacingMeters * 0.5;
-    for (let i = 1; i < mergedPoints.length; i++) {
-      const prev = mergedPoints[i - 1];
-      const curr = mergedPoints[i];
-      if (curr.cumDist < nextDist) continue;
-      nextDist = curr.cumDist + spacingMeters;
+    const visibleCourses = courses.filter((c) => c.visible);
+    const multiCourse = visibleCourses.length >= 2;
 
-      if (!bounds.contains([curr.lat, curr.lon])) continue;
-      const bearing = computeBearingDeg(prev, curr);
-      const arrowColor = unifiedColorView ? '#0f766e' : curr.segmentColor;
+    const drawArrowsForPoints = (pts: MergedPoint[], forceColor?: string) => {
+      if (pts.length < 2) return;
+      const totalDist = pts[pts.length - 1].cumDist;
+      if (totalDist <= 0) return;
 
-      L.marker([curr.lat, curr.lon], {
-        interactive: false,
-        icon: L.divIcon({
-          className: '',
-          iconSize: [16, 16],
-          iconAnchor: [8, 8],
-          html: `<div style="width:16px;height:16px;display:flex;align-items:center;justify-content:center;transform:rotate(${bearing.toFixed(
-            1
-          )}deg);">
-            <svg width="13" height="13" viewBox="0 0 14 14">
-              <path d="M7 1L12.5 12L7 9.3L1.5 12L7 1Z" fill="${arrowColor}" stroke="#ffffff" stroke-width="1.4" stroke-linejoin="round"/>
-            </svg>
-          </div>`,
-        }),
-      }).addTo(group);
+      let nextDist = spacingMeters * 0.5;
+      for (let i = 1; i < pts.length; i++) {
+        const prev = pts[i - 1];
+        const curr = pts[i];
+        if (curr.cumDist < nextDist) continue;
+        nextDist = curr.cumDist + spacingMeters;
+
+        if (!bounds.contains([curr.lat, curr.lon])) continue;
+        const bearing = computeBearingDeg(prev, curr);
+        const arrowColor = forceColor ?? (unifiedColorView ? '#0f766e' : curr.segmentColor);
+
+        L.marker([curr.lat, curr.lon], {
+          interactive: false,
+          icon: L.divIcon({
+            className: '',
+            iconSize: [16, 16],
+            iconAnchor: [8, 8],
+            html: `<div style="width:16px;height:16px;display:flex;align-items:center;justify-content:center;transform:rotate(${bearing.toFixed(
+              1
+            )}deg);">
+              <svg width="13" height="13" viewBox="0 0 14 14">
+                <path d="M7 1L12.5 12L7 9.3L1.5 12L7 1Z" fill="${arrowColor}" stroke="#ffffff" stroke-width="1.4" stroke-linejoin="round"/>
+              </svg>
+            </div>`,
+          }),
+        }).addTo(group);
+      }
+    };
+
+    if (multiCourse) {
+      for (const c of visibleCourses) {
+        const pts = c.id === activeCourseId ? mergedPoints : buildMergedTrack(c.segments).mergedPoints;
+        drawArrowsForPoints(pts, c.color);
+      }
+    } else {
+      const activeColor = courses.find((c) => c.id === activeCourseId)?.color;
+      drawArrowsForPoints(mergedPoints, unifiedColorView ? activeColor : undefined);
     }
-  }, [mergedPoints, showDirectionArrows, unifiedColorView, viewportTick]);
+  }, [mergedPoints, courses, activeCourseId, showDirectionArrows, unifiedColorView, viewportTick]);
 
   // 6. Render Kilometer markers (PK)
   useEffect(() => {
@@ -1058,6 +1074,8 @@ export const RaceMap: React.FC<RaceMapProps> = ({
             riskLevel: wp.riskLevel,
             badgeLabel,
             coveredColors,
+            incomingBearingDeg: wp.incomingBearingDeg,
+            outgoingBearingDeg: wp.outgoingBearingDeg,
           }),
         }),
       });

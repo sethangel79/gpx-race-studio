@@ -50,6 +50,7 @@ import {
 } from './utils/geometry';
 import {
   analyzeCourseOverlaps,
+  computeTrackBearingsNear,
   generateIntersectionsAndMarshals,
   optimizeAndRenumberMarshals,
 } from './utils/intersectionsAndMarshals';
@@ -306,9 +307,58 @@ export default function App() {
       const refPts =
         (wp.courseId ? courseMergedMap.get(wp.courseId) : undefined) ?? mergedPoints;
       if (!refPts || refPts.length === 0) return wp;
+
+      const pkMeters = computeWaypointPk(wp, refPts) ?? wp.pkMeters;
+
+      // Dynamically orient all directional signage arrows along the true course direction!
+      const isDirectionalSign =
+        wp.category === 'sign_left' ||
+        wp.category === 'sign_right' ||
+        wp.category === 'sign_straight' ||
+        wp.category === 'sign_uturn';
+
+      if (!isDirectionalSign) {
+        return { ...wp, pkMeters };
+      }
+
+      const trackB = computeTrackBearingsNear(wp.lat, wp.lon, refPts, 180);
+      if (!trackB) {
+        return { ...wp, pkMeters };
+      }
+
+      let incomingBearingDeg = trackB.incomingDeg;
+      let outgoingBearingDeg = trackB.outgoingDeg;
+
+      if (wp.category === 'sign_straight') {
+        incomingBearingDeg = trackB.incomingDeg;
+        outgoingBearingDeg = trackB.outgoingDeg;
+      } else if (wp.category === 'sign_uturn') {
+        incomingBearingDeg = trackB.incomingDeg;
+        outgoingBearingDeg = (trackB.incomingDeg + 180) % 360;
+      } else if (wp.category === 'sign_left') {
+        // Use true track turn if the course turns left here, else 90° left relative to course heading
+        if (trackB.turnDeg <= -18) {
+          incomingBearingDeg = trackB.incomingDeg;
+          outgoingBearingDeg = trackB.outgoingDeg;
+        } else {
+          incomingBearingDeg = trackB.incomingDeg;
+          outgoingBearingDeg = (trackB.incomingDeg - 90 + 360) % 360;
+        }
+      } else if (wp.category === 'sign_right') {
+        if (trackB.turnDeg >= 18) {
+          incomingBearingDeg = trackB.incomingDeg;
+          outgoingBearingDeg = trackB.outgoingDeg;
+        } else {
+          incomingBearingDeg = trackB.incomingDeg;
+          outgoingBearingDeg = (trackB.incomingDeg + 90) % 360;
+        }
+      }
+
       return {
         ...wp,
-        pkMeters: computeWaypointPk(wp, refPts) ?? wp.pkMeters,
+        pkMeters,
+        incomingBearingDeg,
+        outgoingBearingDeg,
       };
     });
   }, [waypoints, courseMergedMap, mergedPoints]);
