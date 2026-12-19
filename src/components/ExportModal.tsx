@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Download, FileSpreadsheet, GitMerge, Layers, X } from 'lucide-react';
 import {
+  CourseLayer,
   ExportOptions,
   RaceWaypoint,
   SegmentStats,
@@ -12,6 +13,8 @@ import { WAYPOINT_META } from '../utils/waypointMeta';
 interface ExportModalProps {
   isOpen: boolean;
   courseName: string;
+  courses: CourseLayer[];
+  activeCourseName: string;
   segments: TrackSegment[];
   waypoints: RaceWaypoint[];
   stats: SegmentStats;
@@ -23,6 +26,8 @@ interface ExportModalProps {
 export const ExportModal: React.FC<ExportModalProps> = ({
   isOpen,
   courseName,
+  courses,
+  activeCourseName,
   segments,
   waypoints,
   stats,
@@ -34,6 +39,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const [author, setAuthor] = useState('Organisation Course');
   const [description, setDescription] = useState('');
   const [mode, setMode] = useState<'single_track' | 'multi_segment'>('single_track');
+  const [exportScope, setExportScope] = useState<'active_course' | 'all_visible_courses'>('active_course');
   const [includeLogistics, setIncludeLogistics] = useState(true);
   const [includeSignage, setIncludeSignage] = useState(true);
 
@@ -58,6 +64,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     e.preventDefault();
     onExportGpx({
       mode,
+      exportScope,
       includeLogistics,
       includeSignage,
       courseName: name.trim() || 'Parcours fusionné',
@@ -130,6 +137,39 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               </div>
             </div>
           </div>
+
+          {/* Course scope when multi-course */}
+          {courses.length >= 2 && (
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                Parcours à inclure
+              </label>
+              <div className="grid grid-cols-2 gap-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setExportScope('active_course')}
+                  className={`px-3 py-2 rounded-xl border text-left font-semibold transition ${
+                    exportScope === 'active_course'
+                      ? 'border-teal-600 bg-teal-50 text-teal-900'
+                      : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  Calque actif ({activeCourseName})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setExportScope('all_visible_courses')}
+                  className={`px-3 py-2 rounded-xl border text-left font-semibold transition ${
+                    exportScope === 'all_visible_courses'
+                      ? 'border-teal-600 bg-teal-50 text-teal-900'
+                      : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  Tous les calques visibles ({courses.filter((c) => c.visible).length})
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Structure Choice */}
           <div>

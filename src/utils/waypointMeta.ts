@@ -1,5 +1,16 @@
 import { MapLayerId, WaypointCategory } from '../types/gpx';
 
+export const COURSE_COLORS = [
+  '#16a34a', // Vert (ex: 5 km)
+  '#2563eb', // Bleu (ex: 10 km)
+  '#ea580c', // Orange (ex: 25 km)
+  '#dc2626', // Rouge (ex: 42 km)
+  '#9333ea', // Violet (ex: Ultra)
+  '#0891b2', // Cyan
+  '#d97706', // Ambre
+  '#db2777', // Rose
+];
+
 export const SEGMENT_COLORS = [
   '#0f766e', // teal-700
   '#ea580c', // orange-600
@@ -317,8 +328,61 @@ export const MAP_LAYERS: Record<MapLayerId, MapLayerConfig> = {
   },
 };
 
-export function createWaypointIconHtml(category: WaypointCategory, selected = false): string {
+export interface WaypointIconOptions {
+  selected?: boolean;
+  colorOverride?: string;
+  marshalNumber?: number;
+  riskLevel?: 'high' | 'medium';
+  badgeLabel?: string;
+  coveredColors?: string[];
+}
+
+export function createWaypointIconHtml(
+  category: WaypointCategory,
+  selectedOrOpts: boolean | WaypointIconOptions = false
+): string {
+  const opts: WaypointIconOptions =
+    typeof selectedOrOpts === 'boolean'
+      ? { selected: selectedOrOpts }
+      : selectedOrOpts;
+
   const meta = WAYPOINT_META[category];
+  const selected = Boolean(opts.selected);
+
+  // Numbered marshal post badge!
+  if (category === 'marshal' && opts.marshalNumber !== undefined) {
+    const borderCol = opts.riskLevel === 'high' ? '#dc2626' : '#0f172a';
+    const ring = selected
+      ? 'box-shadow: 0 0 0 3px #ffffff, 0 0 0 5.5px #0f766e, 0 4px 10px rgba(0,0,0,0.4);'
+      : 'box-shadow: 0 2px 8px rgba(15,23,42,0.4);';
+    const dotsHtml =
+      opts.coveredColors && opts.coveredColors.length > 0
+        ? `<div style="display:flex;gap:2px;margin-top:2px;background:rgba(15,23,42,0.85);padding:1.5px 4px;border-radius:9999px;border:1px solid #fff;">
+            ${opts.coveredColors
+              .slice(0, 5)
+              .map(
+                (c) =>
+                  `<span style="width:6px;height:6px;border-radius:9999px;background:${c};display:inline-block;"></span>`
+              )
+              .join('')}
+           </div>`
+        : '';
+
+    return `<div style="display:flex;flex-direction:column;align-items:center;pointer-events:auto;">
+      <div style="min-width:28px;height:28px;padding:0 5px;border-radius:9999px;background:#facc15;color:#0f172a;border:2.5px solid ${borderCol};display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:900;font-family:ui-monospace,monospace;${ring}transition:transform 0.12s ease;">
+        S${opts.marshalNumber}
+      </div>
+      ${dotsHtml}
+    </div>`;
+  }
+
+  // Course-colored directional arrows!
+  const useCourseColor =
+    meta.group === 'signage' &&
+    category !== 'sign_no_entry' &&
+    Boolean(opts.colorOverride);
+  const bg = useCourseColor ? opts.colorOverride! : meta.bgColor;
+
   const ring = selected
     ? 'box-shadow: 0 0 0 3px #ffffff, 0 0 0 5.5px #0f766e, 0 4px 10px rgba(0,0,0,0.35);'
     : 'box-shadow: 0 2px 7px rgba(15,23,42,0.35);';
@@ -328,7 +392,14 @@ export function createWaypointIconHtml(category: WaypointCategory, selected = fa
       ? '2.5px solid #ffffff'
       : '2px solid #ffffff';
 
-  return `<div style="width:28px;height:28px;border-radius:${radius};background:${meta.bgColor};color:${meta.color};border:${border};display:flex;align-items:center;justify-content:center;${ring}transition:transform 0.12s ease;">
-    <svg viewBox="0 0 24 24" width="16" height="16">${meta.svgInner}</svg>
+  const labelPill = opts.badgeLabel
+    ? `<div style="margin-top:1px;background:${bg};color:#fff;font-size:9px;font-weight:800;padding:0 4px;border-radius:4px;border:1px solid #fff;white-space:nowrap;line-height:13px;box-shadow:0 1px 3px rgba(0,0,0,0.28);">${opts.badgeLabel}</div>`
+    : '';
+
+  return `<div style="display:flex;flex-direction:column;align-items:center;">
+    <div style="width:26px;height:26px;border-radius:${radius};background:${bg};color:${meta.color};border:${border};display:flex;align-items:center;justify-content:center;${ring}transition:transform 0.12s ease;">
+      <svg viewBox="0 0 24 24" width="15" height="15">${meta.svgInner}</svg>
+    </div>
+    ${labelPill}
   </div>`;
 }

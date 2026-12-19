@@ -1,12 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import {
+  CourseLayer,
   EditorMode,
   JunctionInfo,
   LoopSplicePreview,
   MapContextMenuState,
   MapLayerId,
   MergedPoint,
+  OverlapAnalysisResult,
   RaceWaypoint,
   TrackSegment,
   TrimPreview,
@@ -25,10 +27,14 @@ import {
 } from '../utils/waypointMeta';
 
 interface RaceMapProps {
+  courses: CourseLayer[];
+  activeCourseId: string;
   segments: TrackSegment[];
   mergedPoints: MergedPoint[];
   junctions: JunctionInfo[];
   waypoints: RaceWaypoint[];
+  overlapAnalysis: OverlapAnalysisResult;
+  highlightOverlaps: boolean;
   activeLayer: MapLayerId;
   editorMode: EditorMode;
   selectedSegmentId: string | null;
@@ -48,6 +54,7 @@ interface RaceMapProps {
   fitBoundsToken: number;
   focusTarget: { lat: number; lon: number; zoom?: number; token: number } | null;
 
+  onSelectCourse: (id: string) => void;
   onSelectSegment: (id: string | null) => void;
   onSelectWaypoint: (id: string | null) => void;
   onMoveTrackPoint: (segmentId: string, pointIndex: number, lat: number, lon: number) => void;
@@ -74,10 +81,14 @@ function computeBearingDeg(a: { lat: number; lon: number }, b: { lat: number; lo
 }
 
 export const RaceMap: React.FC<RaceMapProps> = ({
+  courses,
+  activeCourseId,
   segments,
   mergedPoints,
   junctions,
   waypoints,
+  overlapAnalysis,
+  highlightOverlaps,
   activeLayer,
   editorMode,
   selectedSegmentId,
@@ -96,6 +107,7 @@ export const RaceMap: React.FC<RaceMapProps> = ({
   hoveredProfilePoint,
   fitBoundsToken,
   focusTarget,
+  onSelectCourse,
   onSelectSegment,
   onSelectWaypoint,
   onMoveTrackPoint,
@@ -115,6 +127,8 @@ export const RaceMap: React.FC<RaceMapProps> = ({
   const tileLayerRef = useRef<L.TileLayer | null>(null);
 
   // Layer groups for clean updates
+  const overlapsGroupRef = useRef<L.LayerGroup | null>(null);
+  const otherCoursesGroupRef = useRef<L.LayerGroup | null>(null);
   const tracksGroupRef = useRef<L.LayerGroup | null>(null);
   const arrowsGroupRef = useRef<L.LayerGroup | null>(null);
   const junctionsGroupRef = useRef<L.LayerGroup | null>(null);
@@ -134,6 +148,7 @@ export const RaceMap: React.FC<RaceMapProps> = ({
     selectedSegmentId,
     segments,
     mergedPoints,
+    onSelectCourse,
     onSelectSegment,
     onSelectWaypoint,
     onMoveTrackPoint,
@@ -155,6 +170,7 @@ export const RaceMap: React.FC<RaceMapProps> = ({
       selectedSegmentId,
       segments,
       mergedPoints,
+      onSelectCourse,
       onSelectSegment,
       onSelectWaypoint,
       onMoveTrackPoint,
@@ -185,6 +201,8 @@ export const RaceMap: React.FC<RaceMapProps> = ({
     L.control.zoom({ position: 'topright' }).addTo(map);
     L.control.scale({ imperial: false, position: 'bottomright' }).addTo(map);
 
+    overlapsGroupRef.current = L.layerGroup().addTo(map);
+    otherCoursesGroupRef.current = L.layerGroup().addTo(map);
     tracksGroupRef.current = L.layerGroup().addTo(map);
     junctionsGroupRef.current = L.layerGroup().addTo(map);
     loopPreviewGroupRef.current = L.layerGroup().addTo(map);
@@ -292,17 +310,129 @@ export const RaceMap: React.FC<RaceMapProps> = ({
     tileLayerRef.current = layer;
   }, [activeLayer]);
 
-  // 3. Render tracks + trim previews
+  // 2b. Render other visible courses (multi-course superposition layers)
+  useEffect(() => {
+    const group = otherCoursesGroupRef.current;
+    if (!group) return;
+    group.clearLayers();
+
+    const otherCourses = courses.filter(
+      (c) => c.visible && c.id !== activeCourseId
+    );
+
+    otherCourses.forEach((course, idx) => {
+      const visibleSegs = course.segments.filter((s) => s.visible && s.points.length > 1);
+      const weight = 4.5 + (otherCourses.length - 1 - idx) * 1.4;
+      for (const seg of visibleSegs) {
+        const latlngs = seg.points.map((p) => [p.lat, p.lon] as [number, number]);
+        L.polyline(latlngs, {
+          color: '#ffffff',
+          weight: weight + 3,
+          opacity: 0.72,
+          lineJoin: 'round',
+          lineCap: 'round',
+          interactive: false,
+        }).addTo(group);
+
+        const bgLine = L.polyline(latlngs, {
+          color: course.color,
+          weight,
+          opacity: 0.84,
+          lineJoin: 'round',
+          lineCap: 'round',
+        });
+
+        bgLine.bindTooltip(
+          `<div class="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+            <span style="display:inline-block;width:8px;height:8px;border-radius:9999px;background:${course.color};"></span>
+            ${course.name}
+          </div>
+          <div class="text-[11px] text-slate-500">Cliquer pour activer ce calque</div>`,
+          { sticky: true, opacity: 0.95 }
+        );
+
+        bgLine.on('click', (e: L.LeafletMouseEvent) => {
+          const cb = callbacksRef.current;
+          if (cb.editorMode === 'navigate') {
+            L.DomEvent.stopPropagation(e);
+            cb.onSelectCourse(course.id);
+          }
+        });
+
+        bgLine.addTo(group);
+      }
+    });
+  }, [courses, activeCourseId]);
+
+  // 2c. Render superposition highlights & multi-course bifurcation pins
+  useEffect(() => {
+    const group = overlapsGroupRef.current;
+    if (!group) return;
+    group.clearLayers();
+    if (!highlightOverlaps) return;
+
+    for (const segCoords of overlapAnalysis.sharedSegments) {
+      L.polyline(segCoords, {
+        color: '#10b981',
+        weight: 14,
+        opacity: 0.35,
+        lineJoin: 'round',
+        lineCap: 'round',
+        interactive: false,
+      }).addTo(group);
+    }
+
+    const courseColorMap = new Map(courses.map((c) => [c.id, c.color]));
+
+    for (const bif of overlapAnalysis.bifurcations) {
+      const dots = bif.courseIds
+        .map(
+          (id) =>
+            `<span style="width:6px;height:6px;border-radius:9999px;background:${
+              courseColorMap.get(id) ?? '#64748b'
+            };display:inline-block;"></span>`
+        )
+        .join('');
+
+      const marker = L.marker([bif.lat, bif.lon], {
+        zIndexOffset: 500,
+        icon: L.divIcon({
+          className: '',
+          iconSize: [24, 24],
+          iconAnchor: [12, 12],
+          html: `<div style="width:22px;height:22px;transform:rotate(45deg);background:#7c3aed;border:2px solid #ffffff;border-radius:4px;box-shadow:0 2px 7px rgba(0,0,0,0.35);display:flex;align-items:center;justify-content:center;">
+            <div style="transform:rotate(-45deg);color:#fff;font-size:11px;font-weight:900;">⑂</div>
+          </div>`,
+        }),
+      });
+
+      marker.bindTooltip(
+        `<div class="text-xs font-bold text-purple-900">${bif.label}</div>
+         <div class="flex items-center gap-1 mt-1">${dots}<span class="text-[10px] text-slate-500 ml-1">${
+          bif.kind === 'split' ? 'Point de séparation' : 'Point de regroupement'
+        }</span></div>`,
+        { direction: 'top', offset: [0, -12] }
+      );
+      marker.addTo(group);
+    }
+  }, [highlightOverlaps, overlapAnalysis, courses]);
+
+  // 3. Render active course tracks + trim previews
   useEffect(() => {
     const group = tracksGroupRef.current;
     if (!group) return;
     group.clearLayers();
 
+    const activeCourse = courses.find((c) => c.id === activeCourseId);
+    if (activeCourse && !activeCourse.visible) return;
+    const activeCourseColor = activeCourse?.color ?? '#0f766e';
+    const hasMultipleVisibleCourses = courses.filter((c) => c.visible).length >= 2;
     const visibleSegs = segments.filter((s) => s.visible && s.points.length > 0);
 
     for (const seg of visibleSegs) {
       const isSelected = seg.id === selectedSegmentId;
-      const strokeColor = unifiedColorView ? '#0f766e' : seg.color;
+      const strokeColor =
+        unifiedColorView || hasMultipleVisibleCourses ? activeCourseColor : seg.color;
       const isTrimming = trimPreview && trimPreview.segmentId === seg.id;
 
       if (isTrimming && trimPreview) {
@@ -484,7 +614,7 @@ export const RaceMap: React.FC<RaceMapProps> = ({
         interactive: false,
       }).addTo(group);
     }
-  }, [segments, mergedPoints, selectedSegmentId, unifiedColorView, trimPreview, editorMode]);
+  }, [segments, mergedPoints, selectedSegmentId, unifiedColorView, trimPreview, editorMode, courses, activeCourseId]);
 
   // 4. Render junction connectors & gap badges
   useEffect(() => {
@@ -873,34 +1003,79 @@ export const RaceMap: React.FC<RaceMapProps> = ({
     }
   }, [editorMode, segments, selectedSegmentId, viewportTick]);
 
-  // 8. Render Waypoints (Signage + Logistics)
+  // 8. Render Waypoints (Course-Colored Signage + Numbered Marshals + Logistics)
   useEffect(() => {
     const group = waypointsGroupRef.current;
     if (!group) return;
     group.clearLayers();
+
+    const courseMap = new Map(courses.map((c) => [c.id, c]));
+    const multiCourse = courses.length >= 2;
 
     for (const wp of waypoints) {
       const meta = WAYPOINT_META[wp.category];
       if (meta.group === 'signage' && !showSignage) continue;
       if (meta.group === 'logistics' && !showLogistics) continue;
 
+      if (wp.courseId) {
+        const owner = courseMap.get(wp.courseId);
+        if (owner && !owner.visible) continue;
+      } else if (wp.coveredCourseIds && wp.coveredCourseIds.length > 0) {
+        const anyVisible = wp.coveredCourseIds.some(
+          (cid) => courseMap.get(cid)?.visible !== false
+        );
+        if (!anyVisible) continue;
+      }
+
+      const ownerCourse = wp.courseId ? courseMap.get(wp.courseId) : undefined;
+      const colorOverride = ownerCourse?.color ?? wp.courseColor;
+      const badgeLabel =
+        multiCourse && meta.group === 'signage' && ownerCourse
+          ? ownerCourse.name.slice(0, 8)
+          : undefined;
+      const coveredColors =
+        wp.coveredCourseIds && wp.coveredCourseIds.length > 0
+          ? wp.coveredCourseIds
+              .map((cid) => courseMap.get(cid)?.color)
+              .filter((c): c is string => Boolean(c))
+          : ownerCourse && wp.category === 'marshal'
+          ? [ownerCourse.color]
+          : undefined;
+
       const isSelected = wp.id === selectedWaypointId;
+      const isMarshal = wp.category === 'marshal' && wp.marshalNumber !== undefined;
       const marker = L.marker([wp.lat, wp.lon], {
         draggable: true,
-        zIndexOffset: isSelected ? 600 : 200,
+        zIndexOffset: isSelected ? 700 : isMarshal ? 450 : 250,
         icon: L.divIcon({
           className: '',
-          iconSize: [28, 28],
-          iconAnchor: [14, 14],
-          html: createWaypointIconHtml(wp.category, isSelected),
+          iconSize: [30, 30],
+          iconAnchor: [15, 15],
+          html: createWaypointIconHtml(wp.category, {
+            selected: isSelected,
+            colorOverride,
+            marshalNumber: wp.marshalNumber,
+            riskLevel: wp.riskLevel,
+            badgeLabel,
+            coveredColors,
+          }),
         }),
       });
 
+      const courseSubtitle = ownerCourse
+        ? ` • <span style="color:${ownerCourse.color};font-weight:700;">${ownerCourse.name}</span>`
+        : wp.coveredCourseIds && wp.coveredCourseIds.length > 0
+        ? ` • ${wp.coveredCourseIds
+            .map((cid) => courseMap.get(cid)?.name)
+            .filter(Boolean)
+            .join(' + ')}`
+        : '';
+
       marker.bindTooltip(
         `<div class="text-xs font-semibold text-slate-800">${wp.name}</div>
-         <div class="text-[11px] text-slate-500">${meta.label} • ${formatPk(wp.pkMeters)}${
+         <div class="text-[11px] text-slate-500">${meta.label}${courseSubtitle} • ${formatPk(wp.pkMeters)}${
           wp.ele !== undefined ? ` • ${Math.round(wp.ele)} m` : ''
-        }</div>${wp.desc ? `<div class="text-[11px] text-slate-600 mt-0.5 max-w-[200px]">${wp.desc}</div>` : ''}`,
+        }</div>${wp.desc ? `<div class="text-[11px] text-slate-600 mt-0.5 max-w-[230px]">${wp.desc}</div>` : ''}`,
         { direction: 'top', offset: [0, -14] }
       );
 
@@ -928,7 +1103,7 @@ export const RaceMap: React.FC<RaceMapProps> = ({
 
       marker.addTo(group);
     }
-  }, [waypoints, selectedWaypointId, showSignage, showLogistics]);
+  }, [waypoints, selectedWaypointId, showSignage, showLogistics, courses]);
 
   // 9. Synced hover marker from Elevation Profile
   useEffect(() => {
@@ -966,9 +1141,12 @@ export const RaceMap: React.FC<RaceMapProps> = ({
     if (!map || fitBoundsToken === 0) return;
 
     const coords: [number, number][] = [];
-    for (const s of segments) {
-      if (!s.visible) continue;
-      for (const p of s.points) coords.push([p.lat, p.lon]);
+    for (const c of courses) {
+      if (!c.visible) continue;
+      for (const s of c.segments) {
+        if (!s.visible) continue;
+        for (const p of s.points) coords.push([p.lat, p.lon]);
+      }
     }
     if (coords.length === 0) {
       for (const wp of waypoints) coords.push([wp.lat, wp.lon]);

@@ -1,24 +1,29 @@
-# TraceCourse Studio — Fusion & Balisage GPX (Route & Trail)
+# TraceCourse Studio — Fusion GPX, Calques Multi-Courses & Balisage (v01)
 
-Application web **100 % côté client, gratuite et open-source** conçue pour les organisateurs de courses à pied (route & trail) afin d'assembler plusieurs fichiers GPX partiels, corriger les chevauchements imparfaits, préparer le balisage et exporter un fichier GPX propre.
+Application web **100 % côté client, gratuite et open-source** conçue pour les organisateurs de courses à pied (route & trail) afin d'assembler plusieurs fichiers GPX, superposer plusieurs formats de courses (5 km, 10 km, 25 km, 42 km…), générer automatiquement le balisage aux couleurs de chaque course et optimiser les postes de signaleurs.
 
-## Fonctionnalités
+## Nouveautés v01
 
-- **Import multi-GPX** : glisser-déposer ou sélection multiple (`<trk>`, `<rte>`, `<wpt>`).
-- **Ordonnancement & fusion** : réorganisation des segments par glisser-déposer ou flèches, inversion du sens, découpe en deux segments sur la carte ou le profil altimétrique, fusion en un tracé unique.
-- **Gestion des chevauchements & jonctions** :
-  - Détection automatique des chevauchements avec bouton **Raccorder le chevauchement**.
-  - Rognage visuel début/fin par curseurs avec aperçu en direct sur la carte.
-  - **Routage automatique gratuit** entre deux tronçons séparés : **BRouter** (profil *Trail / Sentiers*) et **OSRM** (profil *Route / Bitume*).
-- **Édition fine des points** : déplacer, insérer (`+` au milieu d'un segment), supprimer (`clic droit` ou `Maj+Clic`), couper/rogner à partir d'un point, ou tracer manuellement de nouveaux points.
-- **Simplification** : algorithme **Douglas-Peucker** réglable en mètres pour nettoyer les points GPS superflus.
-- **Waypoints métier & Signalétique aux embranchements** :
-  - **Signalétique** : Flèche à gauche, Flèche à droite, Tout droit, Sens interdit / Barrage, Demi-tour + **détection automatique des virages marqués**.
-  - **Logistique** : Départ, Arrivée, Ravitaillements liquide/solide, Signaleurs, Barrières horaires, Secours, Danger, Contrôle.
-  - Aimantation sur la trace avec calcul automatique du **PK (km)** et export **Roadbook / Balisage (.CSV)**.
-- **Cartes gratuites (sans clé API)** : Plan IGN v2 (France), OpenTopoMap, OpenStreetMap, CyclOSM, IGN Satellite/Ortho, Esri Satellite + repères kilométriques (PK) et flèches de sens.
-- **Profil altimétrique interactif** : distance, D+/D-, pente au survol synchronisé avec la carte, et **enrichissement automatique des altitudes** (IGN Géoplateforme Altimétrie / Open-Meteo).
-- **Export GPX 1.1** : choix entre **trace unique continue** (un seul `<trkseg>` sans horodatages incohérents) ou **segments distincts**, avec filtrage des waypoints (logistique / signalétique), ainsi que sauvegarde/chargement de projet local (`.json`).
+- **Gestion de calques multi-parcours** (`5 km`, `10 km`, `25 km`, `42 km`…) :
+  - Superposition simultanée sur la carte avec **couleur dédiée par course** (modifiable à la volée).
+  - **Vérification automatique de superposition** : taux de recouvrement, distance commune, **écart latéral moyen en mètres**, surlignage des tronçons communs et détection des **points de bifurcation / regroupement** cliquables.
+- **Flèches automatiques aux intersections — aux couleurs de chaque course** :
+  - Détection des intersections réelles **OpenStreetMap (API gratuite Overpass)** + bifurcations multi-courses + auto-croisements + virages marqués.
+  - Pose automatique des flèches (`⬅️`, `➡️`, `⬆️`, `↩️`) portant la **couleur et le badge de chaque parcours**.
+- **Postes de signaleurs numérotés (`S1`, `S2`, `S3`…) & Optimisation multi-courses** :
+  - Placement automatique d'un poste de signaleur numéroté à chaque intersection présentant un **risque de perte ou de sécurité** (bifurcation entre courses, traversée de route, carrefour multi-branches, auto-croisement, virage serré).
+  - **Mutualisation / optimisation** : fusionne les postes proches entre plusieurs courses en **un seul signaleur partagé** avec pastilles couleurs et consignes précises par parcours (affiche le nombre de signaleurs économisés).
+  - Export **Roadbook & Plan Signaleurs (.CSV)** incluant N° de poste, parcours couverts, niveau de risque, PK et consignes.
+
+## Fonctionnalités v00 incluses
+
+- Import multi-GPX (`<trk>`, `<rte>`, `<wpt>`), réordonnancement, inversion, découpe, rognage visuel, simplification **Douglas-Peucker**.
+- **Insertion de boucle / variante** en cours de parcours (ex. sortie au km 15, boucle de 20 km, retour au km 12) avec recalcul automatique des km sans fausse liaison.
+- **Menus contextuels au clic droit** sur la carte, les tracés, les points d'édition, les waypoints et les cartes du panneau latéral.
+- **Routage automatique gratuit** : BRouter (Trail/Sentiers) & OSRM (Route/Bitume).
+- **6 fonds de carte gratuits sans clé API** : Plan IGN v2, OpenTopoMap, OpenStreetMap, CyclOSM, IGN Satellite/Ortho, Esri Satellite + repères kilométriques (PK).
+- **Profil altimétrique interactif** + enrichissement gratuit des altitudes (IGN Géoplateforme Altimétrie / Open-Meteo).
+- **Export GPX 1.1** (trace unique ou segments distincts, calque actif ou tous les calques visibles) + sauvegarde/chargement local (`.json`).
 
 ## Lancer en local
 
@@ -27,7 +32,7 @@ npm install
 npm run dev
 ```
 
-Pour compiler la version statique (prête pour GitHub Pages, Netlify, Vercel) :
+Build statique de production :
 
 ```bash
 npm run build

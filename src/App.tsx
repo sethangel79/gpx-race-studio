@@ -21,12 +21,14 @@ import {
   Upload,
 } from 'lucide-react';
 import {
+  CourseLayer,
   EditorMode,
   ExportOptions,
   JunctionInfo,
   LoopSplicePreview,
   MapContextMenuState,
   MapLayerId,
+  MarshalOptimizationStats,
   MergedPoint,
   ProjectStateSnapshot,
   RaceWaypoint,
@@ -41,12 +43,16 @@ import {
   buildMergedTrack,
   computeCumulativeDistances,
   computeWaypointPk,
-  detectTurnSignage,
   formatDistance,
   simplifyTrackPoints,
   snapToMergedTrack,
   uid,
 } from './utils/geometry';
+import {
+  analyzeCourseOverlaps,
+  generateIntersectionsAndMarshals,
+  optimizeAndRenumberMarshals,
+} from './utils/intersectionsAndMarshals';
 import {
   downloadTextFile,
   generateGpxXml,
@@ -56,20 +62,30 @@ import {
 import {
   fetchAutoRoute,
   fetchElevationsBatch,
+  fetchOsmIntersections,
   fetchSingleElevation,
 } from './utils/freeApis';
 import { createDemoProject } from './utils/demoData';
-import { MAP_LAYERS, SEGMENT_COLORS, WAYPOINT_META } from './utils/waypointMeta';
+import {
+  COURSE_COLORS,
+  MAP_LAYERS,
+  SEGMENT_COLORS,
+  WAYPOINT_META,
+} from './utils/waypointMeta';
 import { RaceMap } from './components/RaceMap';
+import { CoursesPanel } from './components/CoursesPanel';
 import { SegmentsPanel } from './components/SegmentsPanel';
-import { WaypointsPanel } from './components/WaypointsPanel';
+import {
+  AutoGenTriggerParams,
+  WaypointsPanel,
+} from './components/WaypointsPanel';
 import { DisplayPanel } from './components/DisplayPanel';
 import { ElevationProfile } from './components/ElevationProfile';
 import { ExportModal } from './components/ExportModal';
 import { LoopSpliceModal } from './components/LoopSpliceModal';
 import { MapContextMenu } from './components/MapContextMenu';
 
-type SidebarTab = 'segments' | 'waypoints' | 'display';
+type SidebarTab = 'courses' | 'segments' | 'waypoints' | 'display';
 
 interface ToastMsg {
   id: string;
@@ -79,11 +95,45 @@ interface ToastMsg {
 
 const MAX_HISTORY = 40;
 
+function createInitialCourse(): CourseLayer {
+  return {
+    id: uid('course'),
+    name: 'Parcours principal',
+    color: COURSE_COLORS[2],
+    visible: true,
+    segments: [],
+  };
+}
+
 export default function App() {
-  // Core project state
-  const [courseName, setCourseName] = useState('Nouveau parcours course');
-  const [segments, setSegments] = useState<TrackSegment[]>([]);
+  const initialCourse = useMemo(() => createInitialCourse(), []);
+
+  // Core multi-course project state
+  const [courseName, setCourseName] = useState('Nouvel événement course');
+  const [courses, setCourses] = useState<CourseLayer[]>([initialCourse]);
+  const [activeCourseId, setActiveCourseId] = useState<string>(initialCourse.id);
   const [waypoints, setWaypoints] = useState<RaceWaypoint[]>([]);
+
+  // Active course derived helpers
+  const activeCourse = useMemo(
+    () => courses.find((c) => c.id === activeCourseId) ?? courses[0],
+    [courses, activeCourseId]
+  );
+  const segments = activeCourse?.segments ?? [];
+
+  const setSegments = useCallback(
+    (updater: TrackSegment[] | ((prev: TrackSegment[]) => TrackSegment[])) => {
+      setCourses((prevCourses) =>
+        prevCourses.map((c) => {
+          if (c.id !== (activeCourse?.id ?? activeCourseId)) return c;
+          const nextSegs =
+            typeof updater === 'function' ? updater(c.segments) : updater;
+          return { ...c, segments: nextSegs };
+        })
+      );
+    },
+    [activeCourse?.id, activeCourseId]
+  );
 
   // Undo / Redo stacks
   const [past, setPast] = useState<ProjectStateSnapshot[]>([]);
@@ -91,7 +141,7 @@ export default function App() {
 
   // UI & Map states
   const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [sidebarTab, setSidebarTab] = useState<SidebarTab>('segments');
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>('courses');
   const [activeLayer, setActiveLayer] = useState<MapLayerId>('ign_plan');
   const [editorMode, setEditorMode] = useState<EditorMode>('navigate');
   const [selectedSegmentId, setSelectedSegmentId] = useState<string | null>(null);
@@ -103,6 +153,7 @@ export default function App() {
 
   // Display options
   const [unifiedColorView, setUnifiedColorView] = useState(false);
+  const [highlightOverlaps, setHighlightOverlaps] = useState(false);
   const [showKmMarkers, setShowKmMarkers] = useState(true);
   const [kmInterval, setKmInterval] = useState(1);
   const [showDirectionArrows, setShowDirectionArrows] = useState(true);
@@ -114,14 +165,16 @@ export default function App() {
 
   // Interactive transient state
   const [trimPreview, setTrimPreview] = useState<TrimPreview | null>(null);
-  const [loopSplicePreview, setLoopSplicePreview] = useState<LoopSplicePreview | null>(null);
+  const [loopSplicePreview, setLoopSplicePreview] =
+    useState<LoopSplicePreview | null>(null);
   const [loopSpliceModal, setLoopSpliceModal] = useState<{
     open: boolean;
     baseId: string | null;
     loopId: string | null;
   }>({ open: false, baseId: null, loopId: null });
   const [contextMenu, setContextMenu] = useState<MapContextMenuState | null>(null);
-  const [hoveredProfilePoint, setHoveredProfilePoint] = useState<MergedPoint | null>(null);
+  const [hoveredProfilePoint, setHoveredProfilePoint] =
+    useState<MergedPoint | null>(null);
   const [fitBoundsToken, setFitBoundsToken] = useState(0);
   const [focusTarget, setFocusTarget] = useState<{
     lat: number;
@@ -136,6 +189,10 @@ export default function App() {
     done: number;
     total: number;
   } | null>(null);
+  const [isGeneratingAuto, setIsGeneratingAuto] = useState(false);
+  const [autoPanelOpen, setAutoPanelOpen] = useState(false);
+  const [lastOptStats, setLastOptStats] =
+    useState<MarshalOptimizationStats | null>(null);
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [layerQuickMenuOpen, setLayerQuickMenuOpen] = useState(false);
   const [isWindowDragging, setIsWindowDragging] = useState(false);
@@ -149,45 +206,53 @@ export default function App() {
     setToasts((prev) => [...prev.slice(-3), { id, text, tone }]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 4200);
+    }, 4500);
   }, []);
 
   // Push current state snapshot to history before mutating
   const pushHistory = useCallback(() => {
     setPast((prev) => [
       ...prev.slice(-(MAX_HISTORY - 1)),
-      { courseName, segments, waypoints },
+      { courseName, courses, activeCourseId, waypoints },
     ]);
     setFuture([]);
-  }, [courseName, segments, waypoints]);
+  }, [courseName, courses, activeCourseId, waypoints]);
 
   const handleUndo = useCallback(() => {
     setPast((prev) => {
       if (prev.length === 0) return prev;
       const previous = prev[prev.length - 1];
-      setFuture((f) => [{ courseName, segments, waypoints }, ...f.slice(0, MAX_HISTORY - 1)]);
+      setFuture((f) => [
+        { courseName, courses, activeCourseId, waypoints },
+        ...f.slice(0, MAX_HISTORY - 1),
+      ]);
       setCourseName(previous.courseName);
-      setSegments(previous.segments);
+      setCourses(previous.courses);
+      setActiveCourseId(previous.activeCourseId);
       setWaypoints(previous.waypoints);
       setTrimPreview(null);
       return prev.slice(0, -1);
     });
-  }, [courseName, segments, waypoints]);
+  }, [courseName, courses, activeCourseId, waypoints]);
 
   const handleRedo = useCallback(() => {
     setFuture((prev) => {
       if (prev.length === 0) return prev;
       const next = prev[0];
-      setPast((p) => [...p.slice(-(MAX_HISTORY - 1)), { courseName, segments, waypoints }]);
+      setPast((p) => [
+        ...p.slice(-(MAX_HISTORY - 1)),
+        { courseName, courses, activeCourseId, waypoints },
+      ]);
       setCourseName(next.courseName);
-      setSegments(next.segments);
+      setCourses(next.courses);
+      setActiveCourseId(next.activeCourseId);
       setWaypoints(next.waypoints);
       setTrimPreview(null);
       return prev.slice(1);
     });
-  }, [courseName, segments, waypoints]);
+  }, [courseName, courses, activeCourseId, waypoints]);
 
-  // Keyboard shortcuts (Ctrl/Cmd+Z, Ctrl/Cmd+Y, Escape)
+  // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -216,24 +281,125 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handleUndo, handleRedo]);
 
-  // Build merged track + junctions + stats
+  // Build merged track for active course + overlap analysis across all visible courses
   const { mergedPoints, junctions, stats } = useMemo(
     () => buildMergedTrack(segments),
     [segments]
   );
 
-  // Compute live PK for all waypoints relative to mergedPoints
-  const waypointsWithPk = useMemo(() => {
-    if (mergedPoints.length === 0) return waypoints;
-    return waypoints.map((wp) => ({
-      ...wp,
-      pkMeters: computeWaypointPk(wp, mergedPoints),
-    }));
-  }, [waypoints, mergedPoints]);
+  const overlapAnalysis = useMemo(
+    () => analyzeCourseOverlaps(courses, 28),
+    [courses]
+  );
 
-  // === Import GPX files ===
-  const handleImportFiles = useCallback(
-    async (files: FileList | File[]) => {
+  // Compute live PK for waypoints relative to their owning course (or active course)
+  const courseMergedMap = useMemo(() => {
+    const m = new Map<string, MergedPoint[]>();
+    for (const c of courses) {
+      m.set(c.id, buildMergedTrack(c.segments).mergedPoints);
+    }
+    return m;
+  }, [courses]);
+
+  const waypointsWithPk = useMemo(() => {
+    return waypoints.map((wp) => {
+      const refPts =
+        (wp.courseId ? courseMergedMap.get(wp.courseId) : undefined) ?? mergedPoints;
+      if (!refPts || refPts.length === 0) return wp;
+      return {
+        ...wp,
+        pkMeters: computeWaypointPk(wp, refPts) ?? wp.pkMeters,
+      };
+    });
+  }, [waypoints, courseMergedMap, mergedPoints]);
+
+  // === Course Layer Management (v01) ===
+  const handleSelectCourse = (id: string) => {
+    setActiveCourseId(id);
+    const target = courses.find((c) => c.id === id);
+    setSelectedSegmentId(target?.segments[0]?.id ?? null);
+    setTrimPreview(null);
+  };
+
+  const handleAddCourse = (presetName?: string) => {
+    pushHistory();
+    const newCourse: CourseLayer = {
+      id: uid('course'),
+      name: presetName ?? `Parcours ${courses.length + 1}`,
+      color: COURSE_COLORS[courses.length % COURSE_COLORS.length],
+      visible: true,
+      segments: [],
+    };
+    setCourses((prev) => [...prev, newCourse]);
+    setActiveCourseId(newCourse.id);
+    setSelectedSegmentId(null);
+    showToast(`Calque "${newCourse.name}" créé.`, 'success');
+  };
+
+  const handleRenameCourse = (id: string, name: string) => {
+    pushHistory();
+    setCourses((prev) => prev.map((c) => (c.id === id ? { ...c, name } : c)));
+  };
+
+  const handleChangeCourseColor = (id: string, color: string) => {
+    pushHistory();
+    setCourses((prev) => prev.map((c) => (c.id === id ? { ...c, color } : c)));
+    // Sync color of all arrows belonging to this course!
+    setWaypoints((prev) =>
+      prev.map((w) => (w.courseId === id ? { ...w, courseColor: color } : w))
+    );
+  };
+
+  const handleToggleCourseVisibility = (id: string) => {
+    setCourses((prev) =>
+      prev.map((c) => (c.id === id ? { ...c, visible: !c.visible } : c))
+    );
+  };
+
+  const handleDuplicateCourse = (id: string) => {
+    const src = courses.find((c) => c.id === id);
+    if (!src) return;
+    pushHistory();
+    const copy: CourseLayer = {
+      id: uid('course'),
+      name: `${src.name} (copie)`,
+      color: COURSE_COLORS[courses.length % COURSE_COLORS.length],
+      visible: true,
+      segments: src.segments.map((s) => ({
+        ...s,
+        id: uid('seg'),
+        points: s.points.map((p) => ({ ...p, id: uid('pt') })),
+      })),
+    };
+    setCourses((prev) => [...prev, copy]);
+    setActiveCourseId(copy.id);
+    showToast(`Calque "${copy.name}" dupliqué.`, 'info');
+  };
+
+  const handleDeleteCourse = (id: string) => {
+    if (courses.length <= 1) return;
+    pushHistory();
+    const remaining = courses.filter((c) => c.id !== id);
+    setCourses(remaining);
+    if (activeCourseId === id) {
+      setActiveCourseId(remaining[0].id);
+      setSelectedSegmentId(remaining[0].segments[0]?.id ?? null);
+    }
+    // Clean up course-exclusive arrows
+    setWaypoints((prev) => prev.filter((w) => w.courseId !== id));
+  };
+
+  const handleZoomCourse = (id: string) => {
+    const c = courses.find((x) => x.id === id);
+    const pts = c?.segments.flatMap((s) => (s.visible ? s.points : [])) ?? [];
+    if (pts.length === 0) return;
+    const mid = pts[Math.floor(pts.length / 2)];
+    setFocusTarget({ lat: mid.lat, lon: mid.lon, zoom: 14, token: Date.now() });
+  };
+
+  // === Import GPX into active course OR as new course layer ===
+  const handleImportFilesIntoCourse = useCallback(
+    async (targetCourseId: string, files: FileList | File[]) => {
       const fileArr = Array.from(files).filter((f) =>
         f.name.toLowerCase().endsWith('.gpx')
       );
@@ -242,16 +408,29 @@ export default function App() {
         return;
       }
 
+      const target = courses.find((c) => c.id === targetCourseId);
       const newSegments: TrackSegment[] = [];
       const newWaypoints: RaceWaypoint[] = [];
-      let colorOffset = segments.length;
+      let colorOffset = target?.segments.length ?? 0;
 
       for (const file of fileArr) {
         try {
           const text = await file.text();
           const parsed = parseGpxXml(text, file.name, colorOffset);
           newSegments.push(...parsed.segments);
-          newWaypoints.push(...parsed.waypoints);
+          newWaypoints.push(
+            ...parsed.waypoints.map((w) => ({
+              ...w,
+              courseId:
+                WAYPOINT_META[w.category].group === 'signage'
+                  ? targetCourseId
+                  : w.courseId,
+              courseColor:
+                WAYPOINT_META[w.category].group === 'signage'
+                  ? target?.color
+                  : w.courseColor,
+            }))
+          );
           colorOffset += parsed.segments.length;
         } catch (err) {
           showToast(
@@ -263,40 +442,129 @@ export default function App() {
 
       if (newSegments.length > 0 || newWaypoints.length > 0) {
         pushHistory();
-        setSegments((prev) => [...prev, ...newSegments]);
+        setCourses((prev) =>
+          prev.map((c) =>
+            c.id === targetCourseId
+              ? { ...c, visible: true, segments: [...c.segments, ...newSegments] }
+              : c
+          )
+        );
         setWaypoints((prev) => [...prev, ...newWaypoints]);
+        setActiveCourseId(targetCourseId);
         if (newSegments.length > 0) {
           setSelectedSegmentId(newSegments[0].id);
         }
         setFitBoundsToken((t) => t + 1);
         showToast(
-          `Importé : ${newSegments.length} trace(s) et ${newWaypoints.length} waypoint(s).`,
+          `Importé dans "${target?.name ?? 'Parcours'}" : ${newSegments.length} trace(s) et ${newWaypoints.length} waypoint(s).`,
           'success'
         );
       }
     },
-    [segments.length, pushHistory, showToast]
+    [courses, pushHistory, showToast]
   );
 
-  // Load Demo Project
+  const handleImportFiles = useCallback(
+    (files: FileList | File[]) => {
+      if (!activeCourse) return;
+      handleImportFilesIntoCourse(activeCourse.id, files);
+    },
+    [activeCourse, handleImportFilesIntoCourse]
+  );
+
+  const handleImportGpxAsNewCourse = useCallback(
+    async (files: FileList | File[]) => {
+      const fileArr = Array.from(files).filter((f) =>
+        f.name.toLowerCase().endsWith('.gpx')
+      );
+      if (fileArr.length === 0) {
+        showToast('Veuillez sélectionner des fichiers .gpx', 'error');
+        return;
+      }
+
+      const createdCourses: CourseLayer[] = [];
+      const createdWpts: RaceWaypoint[] = [];
+      let idx = courses.length;
+
+      for (const file of fileArr) {
+        try {
+          const text = await file.text();
+          const parsed = parseGpxXml(text, file.name, 0);
+          const color = COURSE_COLORS[idx % COURSE_COLORS.length];
+          const cId = uid('course');
+          const cleanName = file.name.replace(/\.gpx$/i, '');
+          createdCourses.push({
+            id: cId,
+            name: cleanName,
+            color,
+            visible: true,
+            segments: parsed.segments.map((s) => ({ ...s, color })),
+          });
+          createdWpts.push(
+            ...parsed.waypoints.map((w) => ({
+              ...w,
+              courseId:
+                WAYPOINT_META[w.category].group === 'signage' ? cId : undefined,
+              courseColor:
+                WAYPOINT_META[w.category].group === 'signage' ? color : undefined,
+            }))
+          );
+          idx++;
+        } catch (err) {
+          showToast(
+            err instanceof Error ? err.message : `Erreur lecture ${file.name}`,
+            'error'
+          );
+        }
+      }
+
+      if (createdCourses.length > 0) {
+        pushHistory();
+        // If current sole course is completely empty, replace it cleanly
+        const replaceEmptyDefault =
+          courses.length === 1 && courses[0].segments.length === 0;
+        setCourses((prev) =>
+          replaceEmptyDefault ? createdCourses : [...prev, ...createdCourses]
+        );
+        setWaypoints((prev) => [...prev, ...createdWpts]);
+        setActiveCourseId(createdCourses[createdCourses.length - 1].id);
+        setSelectedSegmentId(
+          createdCourses[createdCourses.length - 1].segments[0]?.id ?? null
+        );
+        setFitBoundsToken((t) => t + 1);
+        showToast(
+          `${createdCourses.length} nouveau(x) calque(s) de parcours importé(s).`,
+          'success'
+        );
+      }
+    },
+    [courses, pushHistory, showToast]
+  );
+
+  // Load Demo Project (v01 3-course Annecy demo!)
   const handleLoadDemo = () => {
     pushHistory();
     const demo = createDemoProject();
     setCourseName(demo.courseName);
-    setSegments(demo.segments);
+    setCourses(demo.courses);
+    setActiveCourseId(demo.activeCourseId);
     setWaypoints(demo.waypoints);
-    setSelectedSegmentId(demo.segments[0]?.id ?? null);
+    const active = demo.courses.find((c) => c.id === demo.activeCourseId);
+    setSelectedSegmentId(active?.segments[0]?.id ?? null);
     setSelectedWaypointId(null);
     setTrimPreview(null);
+    setLastOptStats(null);
+    setHighlightOverlaps(true);
     setEditorMode('navigate');
+    setSidebarTab('courses');
     setFitBoundsToken((t) => t + 1);
     showToast(
-      'Démo Annecy chargée : testez le raccord de chevauchement (tronçons 1→2) et le routage automatique (tronçons 2→3) !',
+      'Démo multi-courses (5 km / 10 km / 25 km) chargée ! Cliquez sur « Flèches par couleur & signaleurs optimisés » pour tester v01.',
       'success'
     );
   };
 
-  // === Segment operations ===
+  // === Segment operations (active course) ===
   const handleMoveSegment = (fromIdx: number, toIdx: number) => {
     if (toIdx < 0 || toIdx >= segments.length || fromIdx === toIdx) return;
     pushHistory();
@@ -388,7 +656,6 @@ export default function App() {
     );
   };
 
-  // Auto-trim overlap between two consecutive segments
   const handleApplyOverlapTrim = (junction: JunctionInfo) => {
     if (!junction.overlapSuggestion) return;
     const { trimEndA, trimStartB, removedPointsA, removedPointsB } =
@@ -411,7 +678,6 @@ export default function App() {
     );
   };
 
-  // Free Auto-Routing between two consecutive segments (BRouter / OSRM)
   const handleRouteJunction = async (junction: JunctionInfo, profile: RouteProfile) => {
     const key = `${junction.fromSegmentId}_${junction.toSegmentId}`;
     setRoutingJunctionKey(key);
@@ -462,8 +728,8 @@ export default function App() {
     );
     const mergedSeg: TrackSegment = {
       id: uid('seg'),
-      name: courseName || 'Trace fusionnée',
-      color: '#0f766e',
+      name: activeCourse?.name || 'Trace fusionnée',
+      color: activeCourse?.color || '#0f766e',
       visible: true,
       points: combinedPoints,
     };
@@ -511,10 +777,10 @@ export default function App() {
           );
         }
       } catch {
-        // Silently ignore transient network error
+        // ignore
       }
     },
-    [autoFetchPointElevation]
+    [autoFetchPointElevation, setSegments]
   );
 
   const handleMoveTrackPoint = (
@@ -648,7 +914,7 @@ export default function App() {
       const newSeg: TrackSegment = {
         id: uid('seg'),
         name: 'Tracé manuel 1',
-        color: SEGMENT_COLORS[0],
+        color: activeCourse?.color ?? SEGMENT_COLORS[0],
         visible: true,
         points: [{ id: newPtId, lat, lon }],
       };
@@ -668,7 +934,7 @@ export default function App() {
     enrichPointElevationAsync(targetSeg.id, newPtId, lat, lon);
   };
 
-  // === Bulk Elevation Enrichment (IGN / Open-Meteo) ===
+  // === Bulk Elevation Enrichment ===
   const handleEnrichAllElevations = async () => {
     const visibleSegs = segments.filter((s) => s.visible && s.points.length > 0);
     const totalPts = visibleSegs.reduce((acc, s) => acc + s.points.length, 0);
@@ -728,8 +994,20 @@ export default function App() {
     }
   };
 
-  // === Waypoints & Signalétique ===
-  const handlePlaceWaypoint = async (rawLat: number, rawLon: number) => {
+  // === Waypoints, Colored Signage & Numbered Marshals ===
+  const nextMarshalNumber = useMemo(() => {
+    const nums = waypoints
+      .filter((w) => w.category === 'marshal' && w.marshalNumber !== undefined)
+      .map((w) => w.marshalNumber!);
+    return nums.length > 0 ? Math.max(...nums) + 1 : 1;
+  }, [waypoints]);
+
+  const placeWaypointInternal = async (
+    category: WaypointCategory,
+    rawLat: number,
+    rawLon: number,
+    announceToast = false
+  ) => {
     let lat = rawLat;
     let lon = rawLon;
     let ele: number | undefined;
@@ -745,7 +1023,9 @@ export default function App() {
       }
     }
 
-    const meta = WAYPOINT_META[activeWaypointCategory];
+    const meta = WAYPOINT_META[category];
+    const isSignage = meta.group === 'signage';
+    const isMarshal = category === 'marshal';
     const pkSuffix =
       pkMeters !== undefined ? ` (PK ${(pkMeters / 1000).toFixed(2)})` : '';
     const wpId = uid('wpt');
@@ -755,15 +1035,27 @@ export default function App() {
       lat,
       lon,
       ele,
-      category: activeWaypointCategory,
-      name: `${meta.defaultName}${pkSuffix}`,
+      category,
+      name: isMarshal
+        ? `Poste S${nextMarshalNumber}${activeCourse ? ` — ${activeCourse.name}` : ''}${pkSuffix}`
+        : isSignage && activeCourse && courses.length >= 2
+        ? `${activeCourse.name} — ${meta.shortLabel}${pkSuffix}`
+        : `${meta.defaultName}${pkSuffix}`,
       desc: '',
       pkMeters,
+      courseId: isSignage ? activeCourse?.id : undefined,
+      courseColor: isSignage ? activeCourse?.color : undefined,
+      marshalNumber: isMarshal ? nextMarshalNumber : undefined,
+      riskLevel: isMarshal ? 'medium' : undefined,
+      coveredCourseIds: isMarshal && activeCourse ? [activeCourse.id] : undefined,
     };
 
     pushHistory();
     setWaypoints((prev) => [...prev, newWp]);
     setSelectedWaypointId(wpId);
+    if (announceToast) {
+      showToast(`${newWp.name} ajouté.`, 'success');
+    }
 
     if (ele === undefined && autoFetchPointElevation) {
       try {
@@ -778,6 +1070,15 @@ export default function App() {
       }
     }
   };
+
+  const handlePlaceWaypoint = (lat: number, lon: number) =>
+    placeWaypointInternal(activeWaypointCategory, lat, lon, false);
+
+  const handlePlaceWaypointQuick = (
+    category: WaypointCategory,
+    lat: number,
+    lon: number
+  ) => placeWaypointInternal(category, lat, lon, true);
 
   const handleMoveWaypoint = async (id: string, rawLat: number, rawLon: number) => {
     let lat = rawLat;
@@ -828,10 +1129,12 @@ export default function App() {
     const wp = waypoints.find((w) => w.id === id);
     if (!wp) return;
     pushHistory();
+    const isMarshal = wp.category === 'marshal';
     const copy: RaceWaypoint = {
       ...wp,
       id: uid('wpt'),
-      name: `${wp.name} (copie)`,
+      marshalNumber: isMarshal ? nextMarshalNumber : wp.marshalNumber,
+      name: isMarshal ? `Poste S${nextMarshalNumber}` : `${wp.name} (copie)`,
       lat: wp.lat + 0.00015,
       lon: wp.lon + 0.00015,
     };
@@ -840,71 +1143,111 @@ export default function App() {
     showToast('Waypoint dupliqué.', 'info');
   };
 
-  // Place a waypoint directly from right-click menu (any category)
-  const handlePlaceWaypointQuick = async (
-    category: WaypointCategory,
-    rawLat: number,
-    rawLon: number
+  // === v01 Auto-Intersections Arrows + Risk-Based Numbered Marshal Optimization ===
+  const handleGenerateAutoSignageAndMarshals = async (
+    params: AutoGenTriggerParams
   ) => {
-    let lat = rawLat;
-    let lon = rawLon;
-    let ele: number | undefined;
-    let pkMeters: number | undefined;
+    const visiblePoints = courses
+      .filter((c) =>
+        params.scope === 'active_only' ? c.id === activeCourseId : c.visible
+      )
+      .flatMap((c) => c.segments.flatMap((s) => (s.visible ? s.points : [])));
 
-    if (snapWaypointsToTrack && mergedPoints.length > 0) {
-      const snapped = snapToMergedTrack(rawLat, rawLon, mergedPoints);
-      if (snapped && snapped.distanceFromTrack <= 120) {
-        lat = snapped.lat;
-        lon = snapped.lon;
-        ele = snapped.ele;
-        pkMeters = snapped.pkMeters;
-      }
+    if (visiblePoints.length < 3) {
+      showToast('Importez au moins une trace avant de lancer la détection.', 'info');
+      return;
     }
 
-    const meta = WAYPOINT_META[category];
-    const pkSuffix =
-      pkMeters !== undefined ? ` (PK ${(pkMeters / 1000).toFixed(2)})` : '';
-    const wpId = uid('wpt');
-
-    const newWp: RaceWaypoint = {
-      id: wpId,
-      lat,
-      lon,
-      ele,
-      category,
-      name: `${meta.defaultName}${pkSuffix}`,
-      desc: '',
-      pkMeters,
-    };
-
-    pushHistory();
-    setWaypoints((prev) => [...prev, newWp]);
-    setSelectedWaypointId(wpId);
-    showToast(`${meta.label} ajouté${pkSuffix}.`, 'success');
-
-    if (ele === undefined && autoFetchPointElevation) {
-      try {
-        const fetchedEle = await fetchSingleElevation(lat, lon);
-        if (fetchedEle !== undefined) {
-          setWaypoints((prev) =>
-            prev.map((w) => (w.id === wpId ? { ...w, ele: fetchedEle } : w))
-          );
+    setIsGeneratingAuto(true);
+    try {
+      let osmNodes: Awaited<ReturnType<typeof fetchOsmIntersections>> = [];
+      if (params.useOsmIntersections) {
+        showToast('Interrogation des intersections OpenStreetMap…', 'info');
+        try {
+          osmNodes = await fetchOsmIntersections(visiblePoints);
+        } catch {
+          osmNodes = [];
         }
-      } catch {
-        // ignore
       }
+
+      const { arrows, marshals, stats: optStats } =
+        generateIntersectionsAndMarshals(courses, osmNodes, overlapAnalysis, {
+          generateArrows: params.generateArrows,
+          generateMarshals: params.generateMarshals,
+          optimizeMarshals: params.optimizeMarshals,
+          includeStraightAtIntersections: params.includeStraightAtIntersections,
+          turnAngleThreshold: params.turnAngleThreshold,
+          minArrowSpacingMeters: params.minArrowSpacingMeters,
+          marshalClusterRadiusMeters: params.marshalClusterRadiusMeters,
+          scope: params.scope,
+          activeCourseId,
+        });
+
+      pushHistory();
+      setWaypoints((prev) => {
+        // Keep all manual waypoints; replace only previous autoGenerated ones matching requested types
+        const kept = prev.filter((w) => {
+          if (!w.autoGenerated) return true;
+          const isSign = WAYPOINT_META[w.category].group === 'signage';
+          if (params.generateArrows && isSign) return false;
+          if (params.generateMarshals && w.category === 'marshal') return false;
+          return true;
+        });
+        return [...kept, ...arrows, ...marshals];
+      });
+
+      setLastOptStats(optStats);
+      setSidebarTab('waypoints');
+      setAutoPanelOpen(true);
+
+      const savedPart =
+        optStats.savedMarshals > 0
+          ? ` (${optStats.savedMarshals} signaleur(s) économisé(s) par mutualisation !)`
+          : '';
+      showToast(
+        `Généré : ${optStats.arrowsGenerated} flèche(s) colorée(s) et ${optStats.optimizedPostsCount} poste(s) signaleur S1–S${optStats.optimizedPostsCount}${savedPart}`,
+        'success'
+      );
+    } finally {
+      setIsGeneratingAuto(false);
     }
   };
 
-  // Right-click on map: auto-route from end of selected segment to clicked point
+  const handleOptimizeExistingMarshals = (radiusMeters: number) => {
+    const { waypoints: updated, saved } = optimizeAndRenumberMarshals(
+      waypoints,
+      courses,
+      activeCourseId,
+      radiusMeters
+    );
+    pushHistory();
+    setWaypoints(updated);
+    const totalMarshals = updated.filter((w) => w.category === 'marshal').length;
+    showToast(
+      saved > 0
+        ? `Signaleurs optimisés : ${saved} poste(s) mutualisé(s), renumérotés S1–S${totalMarshals}.`
+        : `Postes signaleurs renumérotés S1–S${totalMarshals} dans l'ordre du parcours.`,
+      'success'
+    );
+  };
+
+  const handleClearAutoGenerated = () => {
+    pushHistory();
+    setWaypoints((prev) => prev.filter((w) => !w.autoGenerated));
+    setLastOptStats(null);
+    showToast('Flèches et signaleurs générés automatiquement effacés.', 'info');
+  };
+
+  // Right-click on map: auto-route extend
   const handleRouteExtendTo = async (
     lat: number,
     lon: number,
     profile: RouteProfile
   ) => {
     const targetSeg =
-      segments.find((s) => s.id === selectedSegmentId && s.visible && s.points.length > 0) ||
-      segments.filter((s) => s.visible && s.points.length > 0).slice(-1)[0];
+      segments.find(
+        (s) => s.id === selectedSegmentId && s.visible && s.points.length > 0
+      ) || segments.filter((s) => s.visible && s.points.length > 0).slice(-1)[0];
     if (!targetSeg) return;
 
     const from = targetSeg.points[targetSeg.points.length - 1];
@@ -934,11 +1277,11 @@ export default function App() {
     }
   };
 
-  // === Loop / Detour Splicing (recalculates PKs with zero phantom liaison) ===
+  // === Loop / Detour Splicing ===
   const handleOpenLoopSplice = (baseId: string | null, loopId: string | null) => {
     const valid = segments.filter((s) => s.points.length >= 2);
     if (valid.length < 2) {
-      showToast('Importez au moins 2 traces pour insérer une boucle.', 'info');
+      showToast('Importez au moins 2 traces dans ce calque pour insérer une boucle.', 'info');
       return;
     }
 
@@ -946,7 +1289,6 @@ export default function App() {
     let resolvedLoop = loopId;
 
     if (!resolvedBase && resolvedLoop) {
-      // Pick the longest other segment as the default base course
       const others = valid.filter((s) => s.id !== resolvedLoop);
       others.sort((a, b) => {
         const dA = computeCumulativeDistances(a.points).slice(-1)[0] ?? 0;
@@ -982,34 +1324,9 @@ export default function App() {
     );
   };
 
-  const handleAutoDetectSignage = (angleThreshold: number, minSpacing: number) => {
-    const detected = detectTurnSignage(mergedPoints, angleThreshold, minSpacing);
-    if (detected.length === 0) {
-      showToast(
-        'Aucun virage suffisamment marqué détecté avec ces réglages. Essayez un angle plus faible.',
-        'info'
-      );
-      return;
-    }
-    pushHistory();
-    setWaypoints((prev) => [...prev, ...detected]);
-    showToast(
-      `${detected.length} flèches de signalétique suggérées aux embranchements/virages.`,
-      'success'
-    );
-  };
-
-  const handleClearSignage = () => {
-    pushHistory();
-    setWaypoints((prev) =>
-      prev.filter((w) => WAYPOINT_META[w.category].group !== 'signage')
-    );
-    showToast('Signalétique effacée.', 'info');
-  };
-
   // === Export GPX, CSV & Project JSON ===
   const handleExportGpx = (options: ExportOptions) => {
-    const xml = generateGpxXml(segments, waypointsWithPk, options);
+    const xml = generateGpxXml(segments, waypointsWithPk, options, courses);
     const safeName = (options.courseName || 'parcours')
       .toLowerCase()
       .replace(/[^a-z0-9àâéèêëîïôùûç_-]+/gi, '_')
@@ -1019,19 +1336,24 @@ export default function App() {
   };
 
   const handleExportCsv = () => {
-    const csv = generateRoadbookCsv(waypointsWithPk, courseName);
+    const csv = generateRoadbookCsv(waypointsWithPk, courseName, courses);
     const safeName = (courseName || 'roadbook')
       .toLowerCase()
       .replace(/[^a-z0-9àâéèêëîïôùûç_-]+/gi, '_')
       .replace(/^_+|_+$/g, '');
-    downloadTextFile(csv, `${safeName || 'roadbook'}_balisage.csv`, 'text/csv;charset=utf-8');
-    showToast('Roadbook / liste de balisage (.CSV) téléchargé !', 'success');
+    downloadTextFile(
+      csv,
+      `${safeName || 'roadbook'}_balisage_signaleurs.csv`,
+      'text/csv;charset=utf-8'
+    );
+    showToast('Roadbook / Plan signaleurs (.CSV) téléchargé !', 'success');
   };
 
   const handleSaveProjectJson = () => {
     const snapshot: ProjectStateSnapshot = {
       courseName,
-      segments,
+      courses,
+      activeCourseId,
       waypoints: waypointsWithPk,
     };
     const safeName = (courseName || 'projet_course')
@@ -1042,7 +1364,7 @@ export default function App() {
       `${safeName}.tracecourse.json`,
       'application/json'
     );
-    showToast('Projet sauvegardé en local (.json).', 'success');
+    showToast('Projet multi-calques sauvegardé en local (.json).', 'success');
   };
 
   const handleLoadProjectJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1051,12 +1373,30 @@ export default function App() {
     e.target.value = '';
     try {
       const parsed = JSON.parse(await file.text()) as ProjectStateSnapshot;
-      if (!Array.isArray(parsed.segments)) throw new Error('Format de projet invalide');
       pushHistory();
       setCourseName(parsed.courseName || 'Parcours importé');
-      setSegments(parsed.segments);
+
+      if (Array.isArray(parsed.courses) && parsed.courses.length > 0) {
+        setCourses(parsed.courses);
+        setActiveCourseId(parsed.activeCourseId || parsed.courses[0].id);
+        setSelectedSegmentId(parsed.courses[0].segments[0]?.id ?? null);
+      } else if (Array.isArray(parsed.segments)) {
+        // Backward compatibility with v00 project JSON
+        const migrated: CourseLayer = {
+          id: uid('course'),
+          name: parsed.courseName || 'Parcours principal',
+          color: COURSE_COLORS[2],
+          visible: true,
+          segments: parsed.segments,
+        };
+        setCourses([migrated]);
+        setActiveCourseId(migrated.id);
+        setSelectedSegmentId(parsed.segments[0]?.id ?? null);
+      } else {
+        throw new Error('Format de projet invalide');
+      }
+
       setWaypoints(Array.isArray(parsed.waypoints) ? parsed.waypoints : []);
-      setSelectedSegmentId(parsed.segments[0]?.id ?? null);
       setFitBoundsToken((t) => t + 1);
       showToast(`Projet "${parsed.courseName}" chargé.`, 'success');
     } catch {
@@ -1083,6 +1423,10 @@ export default function App() {
   const gapCount = junctions.filter(
     (j) => j.gapMeters >= 20 || j.overlapSuggestion || j.loopSpliceSuggestion
   ).length;
+  const anyTrackExists = courses.some((c) =>
+    c.segments.some((s) => s.points.length >= 2)
+  );
+  const marshalCount = waypoints.filter((w) => w.category === 'marshal').length;
 
   return (
     <div
@@ -1125,16 +1469,16 @@ export default function App() {
               Déposez vos fichiers GPX ici
             </div>
             <div className="text-sm text-slate-500 mt-1">
-              Les traces partielles seront ajoutées à votre parcours
+              Les traces seront ajoutées au calque actif ({activeCourse?.name})
             </div>
           </div>
         </div>
       )}
 
       {/* === TOP BAR === */}
-      <header className="h-[52px] shrink-0 bg-white border-b border-slate-200 px-3 flex items-center justify-between gap-3 z-[500] shadow-2xs">
-        {/* Left: Brand + Course Name */}
-        <div className="flex items-center gap-2.5 min-w-0">
+      <header className="h-[52px] shrink-0 bg-white border-b border-slate-200 px-3 flex items-center justify-between gap-2 z-[500] shadow-2xs">
+        {/* Left: Brand + Event Name */}
+        <div className="flex items-center gap-2 min-w-0">
           <button
             type="button"
             onClick={() => setSidebarOpen((o) => !o)}
@@ -1153,11 +1497,14 @@ export default function App() {
               <Route className="w-4 h-4" />
             </div>
             <div className="hidden md:block leading-tight">
-              <div className="text-xs font-extrabold tracking-tight text-slate-900">
-                TraceCourse Studio
+              <div className="text-xs font-extrabold tracking-tight text-slate-900 flex items-center gap-1">
+                <span>TraceCourse Studio</span>
+                <span className="text-[9px] px-1 py-0.2 rounded bg-teal-100 text-teal-800 font-mono">
+                  v01
+                </span>
               </div>
               <div className="text-[10px] text-slate-500 font-medium">
-                Fusion GPX & Balisage
+                Multi-parcours, Balisage & Signaleurs
               </div>
             </div>
           </div>
@@ -1168,21 +1515,40 @@ export default function App() {
             type="text"
             value={courseName}
             onChange={(e) => setCourseName(e.target.value)}
-            aria-label="Nom de la course"
-            className="text-xs sm:text-sm font-semibold text-slate-800 bg-transparent hover:bg-slate-100 focus:bg-white focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 border border-transparent rounded-lg px-2 py-1 outline-none w-36 sm:w-56 truncate transition"
+            aria-label="Nom de l'événement"
+            className="text-xs sm:text-sm font-semibold text-slate-800 bg-transparent hover:bg-slate-100 focus:bg-white focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 border border-transparent rounded-lg px-2 py-1 outline-none w-32 sm:w-48 truncate transition"
           />
         </div>
 
-        {/* Center: Live Course Metrics */}
-        <div className="hidden xl:flex items-center gap-3 px-3 py-1 rounded-full bg-slate-100 text-xs font-mono text-slate-700">
+        {/* Center: Active Course Pill + Live Metrics */}
+        <div className="hidden xl:flex items-center gap-2.5 px-3 py-1 rounded-full bg-slate-100 text-xs font-mono text-slate-700">
+          {activeCourse && (
+            <button
+              type="button"
+              onClick={() => setSidebarTab('courses')}
+              className="inline-flex items-center gap-1.5 font-sans font-bold text-slate-900 hover:text-teal-800"
+              title="Calque de parcours actif"
+            >
+              <span
+                className="w-2.5 h-2.5 rounded-full"
+                style={{ backgroundColor: activeCourse.color }}
+              />
+              <span>{activeCourse.name}</span>
+            </button>
+          )}
+          <span className="text-slate-300">|</span>
           <span className="font-bold text-slate-900">
             {formatDistance(stats.distanceMeters)}
           </span>
           <span className="text-emerald-700 font-semibold">+{stats.elevationGain}m</span>
           <span className="text-rose-600 font-semibold">-{stats.elevationLoss}m</span>
-          <span className="text-slate-400">|</span>
-          <span>{segments.filter((s) => s.visible).length} seg.</span>
-          <span>{waypointsWithPk.length} wpt</span>
+          <span className="text-slate-300">|</span>
+          <span>{courses.filter((c) => c.visible).length} calque(s)</span>
+          {marshalCount > 0 && (
+            <span className="px-1.5 py-0.5 rounded-full bg-yellow-300 text-slate-950 font-sans text-[10px] font-extrabold">
+              {marshalCount} sign.
+            </span>
+          )}
           {gapCount > 0 && (
             <span className="px-1.5 py-0.5 rounded-full bg-amber-200 text-amber-900 font-sans text-[10px] font-bold">
               {gapCount} jonction{gapCount > 1 ? 's' : ''}
@@ -1205,7 +1571,7 @@ export default function App() {
             type="button"
             onClick={handleLoadDemo}
             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-teal-200 bg-teal-50/70 hover:bg-teal-100 text-teal-900 text-xs font-semibold transition"
-            title="Charger un parcours de démonstration avec chevauchement et écart à router"
+            title="Charger la démo multi-courses (5 km / 10 km / 25 km)"
           >
             <Play className="w-3 h-3 fill-current" />
             <span>Démo</span>
@@ -1237,7 +1603,7 @@ export default function App() {
           <button
             type="button"
             onClick={handleSaveProjectJson}
-            disabled={segments.length === 0 && waypoints.length === 0}
+            disabled={!anyTrackExists && waypoints.length === 0}
             className="hidden sm:inline-flex p-1.5 rounded-lg text-slate-600 hover:bg-slate-100 disabled:opacity-30"
             title="Sauvegarder le projet (.json)"
           >
@@ -1255,7 +1621,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setExportModalOpen(true)}
-            disabled={segments.length === 0 && waypoints.length === 0}
+            disabled={!anyTrackExists && waypoints.length === 0}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-40 text-white text-xs font-bold shadow-xs transition"
           >
             <Download className="w-3.5 h-3.5" />
@@ -1268,13 +1634,25 @@ export default function App() {
       <div className="flex-1 flex min-h-0 relative">
         {/* Left Sidebar */}
         {sidebarOpen && (
-          <aside className="w-[348px] shrink-0 bg-white border-r border-slate-200 flex flex-col min-h-0 z-[410] shadow-xs">
-            {/* Sidebar Tabs */}
-            <div className="grid grid-cols-3 border-b border-slate-200 bg-slate-50/80 shrink-0">
+          <aside className="w-[360px] shrink-0 bg-white border-r border-slate-200 flex flex-col min-h-0 z-[410] shadow-xs">
+            {/* 4 Sidebar Tabs: Calques | Traces | Balisage | Carte */}
+            <div className="grid grid-cols-4 border-b border-slate-200 bg-slate-50/80 shrink-0">
+              <button
+                type="button"
+                onClick={() => setSidebarTab('courses')}
+                className={`flex items-center justify-center gap-1 py-2.5 text-[11px] font-semibold border-b-2 transition ${
+                  sidebarTab === 'courses'
+                    ? 'border-teal-700 text-teal-800 bg-white'
+                    : 'border-transparent text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>Calques ({courses.length})</span>
+              </button>
               <button
                 type="button"
                 onClick={() => setSidebarTab('segments')}
-                className={`flex items-center justify-center gap-1.5 py-2.5 text-xs font-semibold border-b-2 transition ${
+                className={`flex items-center justify-center gap-1 py-2.5 text-[11px] font-semibold border-b-2 transition ${
                   sidebarTab === 'segments'
                     ? 'border-teal-700 text-teal-800 bg-white'
                     : 'border-transparent text-slate-500 hover:text-slate-800'
@@ -1286,19 +1664,19 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setSidebarTab('waypoints')}
-                className={`flex items-center justify-center gap-1.5 py-2.5 text-xs font-semibold border-b-2 transition ${
+                className={`flex items-center justify-center gap-1 py-2.5 text-[11px] font-semibold border-b-2 transition ${
                   sidebarTab === 'waypoints'
                     ? 'border-teal-700 text-teal-800 bg-white'
                     : 'border-transparent text-slate-500 hover:text-slate-800'
                 }`}
               >
                 <MapPin className="w-3.5 h-3.5" />
-                <span>Balisage ({waypoints.length})</span>
+                <span>Balis. ({waypoints.length})</span>
               </button>
               <button
                 type="button"
                 onClick={() => setSidebarTab('display')}
-                className={`flex items-center justify-center gap-1.5 py-2.5 text-xs font-semibold border-b-2 transition ${
+                className={`flex items-center justify-center gap-1 py-2.5 text-[11px] font-semibold border-b-2 transition ${
                   sidebarTab === 'display'
                     ? 'border-teal-700 text-teal-800 bg-white'
                     : 'border-transparent text-slate-500 hover:text-slate-800'
@@ -1309,8 +1687,69 @@ export default function App() {
               </button>
             </div>
 
+            {/* Active course context strip when on Traces tab with multiple courses */}
+            {sidebarTab === 'segments' && courses.length >= 2 && activeCourse && (
+              <div className="px-3 py-1.5 bg-slate-100 border-b border-slate-200 flex items-center justify-between text-[11px] shrink-0">
+                <span className="font-semibold text-slate-600">Calque édité :</span>
+                <select
+                  value={activeCourse.id}
+                  onChange={(e) => handleSelectCourse(e.target.value)}
+                  className="font-bold text-slate-900 bg-white border border-slate-300 rounded-md px-2 py-0.5 text-[11px] outline-none"
+                >
+                  {courses.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
             {/* Active Tab Body */}
             <div className="flex-1 min-h-0 overflow-hidden">
+              {sidebarTab === 'courses' && (
+                <CoursesPanel
+                  courses={courses}
+                  activeCourseId={activeCourse?.id ?? activeCourseId}
+                  waypoints={waypointsWithPk}
+                  overlapAnalysis={overlapAnalysis}
+                  highlightOverlaps={highlightOverlaps}
+                  isGenerating={isGeneratingAuto}
+                  onSelectCourse={handleSelectCourse}
+                  onAddCourse={handleAddCourse}
+                  onImportGpxAsNewCourse={handleImportGpxAsNewCourse}
+                  onImportGpxIntoCourse={handleImportFilesIntoCourse}
+                  onRenameCourse={handleRenameCourse}
+                  onChangeCourseColor={handleChangeCourseColor}
+                  onToggleCourseVisibility={handleToggleCourseVisibility}
+                  onDuplicateCourse={handleDuplicateCourse}
+                  onDeleteCourse={handleDeleteCourse}
+                  onZoomCourse={handleZoomCourse}
+                  onToggleHighlightOverlaps={setHighlightOverlaps}
+                  onFocusBifurcation={(bif) =>
+                    setFocusTarget({
+                      lat: bif.lat,
+                      lon: bif.lon,
+                      zoom: 16,
+                      token: Date.now(),
+                    })
+                  }
+                  onTriggerAutoSignageAndMarshals={() =>
+                    handleGenerateAutoSignageAndMarshals({
+                      generateArrows: true,
+                      generateMarshals: true,
+                      optimizeMarshals: true,
+                      includeStraightAtIntersections: true,
+                      useOsmIntersections: true,
+                      turnAngleThreshold: 40,
+                      minArrowSpacingMeters: 70,
+                      marshalClusterRadiusMeters: 40,
+                      scope: 'all_visible',
+                    })
+                  }
+                />
+              )}
+
               {sidebarTab === 'segments' && (
                 <SegmentsPanel
                   segments={segments}
@@ -1371,12 +1810,18 @@ export default function App() {
 
               {sidebarTab === 'waypoints' && (
                 <WaypointsPanel
+                  courses={courses}
+                  activeCourseId={activeCourse?.id ?? activeCourseId}
                   waypoints={waypointsWithPk}
                   selectedWaypointId={selectedWaypointId}
                   editorMode={editorMode}
                   activeWaypointCategory={activeWaypointCategory}
                   snapWaypointsToTrack={snapWaypointsToTrack}
-                  hasTrack={mergedPoints.length >= 2}
+                  hasTrack={anyTrackExists}
+                  isGeneratingAuto={isGeneratingAuto}
+                  lastOptStats={lastOptStats}
+                  autoPanelOpen={autoPanelOpen}
+                  onToggleAutoPanel={setAutoPanelOpen}
                   onActivatePlacement={(cat) => {
                     setActiveWaypointCategory(cat);
                     setEditorMode('place_waypoint');
@@ -1394,8 +1839,9 @@ export default function App() {
                   }
                   onUpdateWaypoint={handleUpdateWaypoint}
                   onDeleteWaypoint={handleDeleteWaypoint}
-                  onAutoDetectSignage={handleAutoDetectSignage}
-                  onClearSignage={handleClearSignage}
+                  onGenerateAuto={handleGenerateAutoSignageAndMarshals}
+                  onOptimizeExistingMarshals={handleOptimizeExistingMarshals}
+                  onClearAutoGenerated={handleClearAutoGenerated}
                   onExportCsv={handleExportCsv}
                 />
               )}
@@ -1430,10 +1876,14 @@ export default function App() {
         <div className="flex-1 flex flex-col min-w-0 min-h-0 relative">
           <div className="flex-1 relative min-h-0">
             <RaceMap
+              courses={courses}
+              activeCourseId={activeCourse?.id ?? activeCourseId}
               segments={segments}
               mergedPoints={mergedPoints}
               junctions={junctions}
               waypoints={waypointsWithPk}
+              overlapAnalysis={overlapAnalysis}
+              highlightOverlaps={highlightOverlaps}
               activeLayer={activeLayer}
               editorMode={editorMode}
               selectedSegmentId={selectedSegmentId}
@@ -1452,6 +1902,7 @@ export default function App() {
               hoveredProfilePoint={hoveredProfilePoint}
               fitBoundsToken={fitBoundsToken}
               focusTarget={focusTarget}
+              onSelectCourse={handleSelectCourse}
               onSelectSegment={(id) => setSelectedSegmentId(id)}
               onSelectWaypoint={(id) => {
                 setSelectedWaypointId(id);
@@ -1538,7 +1989,7 @@ export default function App() {
                   type="button"
                   onClick={() => setFitBoundsToken((t) => t + 1)}
                   className="p-2 rounded-lg text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-                  title="Centrer sur tout le parcours"
+                  title="Centrer sur tous les parcours visibles"
                 >
                   <Maximize2 className="w-4 h-4" />
                 </button>
@@ -1594,13 +2045,39 @@ export default function App() {
               </div>
             </div>
 
-            {/* Active layer pill (bottom-left of map) */}
-            <div className="pointer-events-none absolute bottom-3 left-3 z-[440] bg-white/90 backdrop-blur border border-slate-200 rounded-full px-2.5 py-0.5 text-[11px] font-semibold text-slate-700 shadow-xs">
-              {MAP_LAYERS[activeLayer].name}
+            {/* Bottom-left Course Legend Pill (when multi-course) + Map Layer Pill */}
+            <div className="pointer-events-none absolute bottom-3 left-3 z-[440] flex flex-wrap items-center gap-1.5">
+              <div className="bg-white/90 backdrop-blur border border-slate-200 rounded-full px-2.5 py-0.5 text-[11px] font-semibold text-slate-700 shadow-xs">
+                {MAP_LAYERS[activeLayer].name}
+              </div>
+              {courses.length >= 2 && (
+                <div className="pointer-events-auto flex items-center gap-1.5 bg-white/95 backdrop-blur border border-slate-200 rounded-full px-2.5 py-0.5 shadow-xs">
+                  {courses
+                    .filter((c) => c.visible)
+                    .map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => handleSelectCourse(c.id)}
+                        className={`inline-flex items-center gap-1 text-[10.5px] font-bold px-1.5 py-0.2 rounded-full transition ${
+                          c.id === activeCourse?.id
+                            ? 'bg-slate-900 text-white'
+                            : 'text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        <span
+                          className="w-2 h-2 rounded-full"
+                          style={{ backgroundColor: c.color }}
+                        />
+                        <span>{c.name}</span>
+                      </button>
+                    ))}
+                </div>
+              )}
             </div>
           </div>
 
-          {/* Bottom Interactive Elevation Profile */}
+          {/* Bottom Interactive Elevation Profile (active course) */}
           <ElevationProfile
             mergedPoints={mergedPoints}
             stats={stats}
@@ -1644,7 +2121,7 @@ export default function App() {
         ))}
       </div>
 
-      {/* Right-click Context Menu (Map / Segment / Vertex / Waypoint) */}
+      {/* Right-click Context Menu */}
       <MapContextMenu
         menu={contextMenu}
         segments={segments}
@@ -1679,7 +2156,7 @@ export default function App() {
         onDeleteWaypoint={handleDeleteWaypoint}
       />
 
-      {/* Loop / Detour Splice Panel (floating so map stays visible) */}
+      {/* Loop / Detour Splice Panel */}
       <LoopSpliceModal
         isOpen={loopSpliceModal.open}
         segments={segments}
@@ -1696,6 +2173,8 @@ export default function App() {
       <ExportModal
         isOpen={exportModalOpen}
         courseName={courseName}
+        courses={courses}
+        activeCourseName={activeCourse?.name ?? 'Parcours'}
         segments={segments}
         waypoints={waypointsWithPk}
         stats={stats}

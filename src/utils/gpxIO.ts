@@ -1,4 +1,5 @@
 import {
+  CourseLayer,
   ExportOptions,
   RaceWaypoint,
   TrackPoint,
@@ -193,9 +194,9 @@ export function parseGpxXml(
 export function generateGpxXml(
   segments: TrackSegment[],
   waypoints: RaceWaypoint[],
-  options: ExportOptions
+  options: ExportOptions,
+  allCourses?: CourseLayer[]
 ): string {
-  const visibleSegments = segments.filter((s) => s.visible && s.points.length > 0);
   const nowIso = new Date().toISOString();
 
   const filteredWaypoints = waypoints.filter((wp) => {
@@ -207,7 +208,7 @@ export function generateGpxXml(
 
   const lines: string[] = [
     '<?xml version="1.0" encoding="UTF-8"?>',
-    '<gpx version="1.1" creator="TraceCourse Studio (Open-Source)"',
+    '<gpx version="1.1" creator="TraceCourse Studio v01 (Open-Source)"',
     '  xmlns="http://www.topografix.com/GPX/1/1"',
     '  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"',
     '  xsi:schemaLocation="http://www.topografix.com/GPX/1/1 http://www.topografix.com/GPX/1/1/gpx.xsd">',
@@ -248,10 +249,12 @@ export function generateGpxXml(
     lines.push('  </wpt>');
   }
 
-  // Track(s)
-  if (visibleSegments.length > 0) {
+  const writeTrackBlock = (trkName: string, segs: TrackSegment[]) => {
+    const visibleSegments = segs.filter((s) => s.visible && s.points.length > 0);
+    if (visibleSegments.length === 0) return;
+
     lines.push('  <trk>');
-    lines.push(`    <name>${escapeXml(options.courseName || 'Parcours fusionné')}</name>`);
+    lines.push(`    <name>${escapeXml(trkName)}</name>`);
 
     if (options.mode === 'single_track') {
       lines.push('    <trkseg>');
@@ -260,7 +263,6 @@ export function generateGpxXml(
 
       for (const seg of visibleSegments) {
         for (const pt of seg.points) {
-          // Skip exact duplicate consecutive points at joins
           if (
             lastLat !== null &&
             lastLon !== null &&
@@ -295,13 +297,28 @@ export function generateGpxXml(
     }
 
     lines.push('  </trk>');
+  };
+
+  if (options.exportScope === 'all_visible_courses' && allCourses && allCourses.length > 0) {
+    for (const c of allCourses) {
+      if (!c.visible) continue;
+      writeTrackBlock(c.name, c.segments);
+    }
+  } else {
+    writeTrackBlock(options.courseName || 'Parcours fusionné', segments);
   }
 
   lines.push('</gpx>');
   return lines.join('\n');
 }
 
-export function generateRoadbookCsv(waypoints: RaceWaypoint[], courseName: string): string {
+export function generateRoadbookCsv(
+  waypoints: RaceWaypoint[],
+  courseName: string,
+  courses: CourseLayer[] = []
+): string {
+  const courseMap = new Map(courses.map((c) => [c.id, c.name]));
+
   const sorted = [...waypoints].sort((a, b) => {
     const pkA = a.pkMeters ?? Number.POSITIVE_INFINITY;
     const pkB = b.pkMeters ?? Number.POSITIVE_INFINITY;
@@ -311,7 +328,10 @@ export function generateRoadbookCsv(waypoints: RaceWaypoint[], courseName: strin
   const csvEscape = (val: string) => `"${val.replace(/"/g, '""')}"`;
 
   const header = [
-    'Parcours',
+    'Événement',
+    'N° Signaleur',
+    'Parcours concerné(s)',
+    'Niveau de risque',
     'PK (km)',
     'Groupe',
     'Type / Signalétique',
@@ -324,8 +344,24 @@ export function generateRoadbookCsv(waypoints: RaceWaypoint[], courseName: strin
 
   const rows = sorted.map((wp) => {
     const meta = WAYPOINT_META[wp.category];
+    const coveredNames =
+      wp.coveredCourseIds && wp.coveredCourseIds.length > 0
+        ? wp.coveredCourseIds.map((id) => courseMap.get(id) ?? id).join(' + ')
+        : wp.courseId
+        ? courseMap.get(wp.courseId) ?? ''
+        : 'Tous';
+    const riskStr =
+      wp.riskLevel === 'high'
+        ? 'Élevé'
+        : wp.riskLevel === 'medium'
+        ? 'Modéré'
+        : '';
+
     return [
       courseName,
+      wp.marshalNumber !== undefined ? `S${wp.marshalNumber}` : '',
+      coveredNames,
+      riskStr,
       wp.pkMeters !== undefined ? (wp.pkMeters / 1000).toFixed(2) : '',
       meta.group === 'signage' ? 'Signalétique' : 'Logistique',
       meta.label,

@@ -1,4 +1,4 @@
-import { RouteProfile, TrackPoint } from '../types/gpx';
+import { OsmIntersectionNode, RouteProfile, TrackPoint } from '../types/gpx';
 import { uid } from './geometry';
 
 function isInMetroFrance(lat: number, lon: number): boolean {
@@ -188,4 +188,160 @@ async function fetchOpenMeteoElevations(
 export async function fetchSingleElevation(lat: number, lon: number): Promise<number | undefined> {
   const res = await fetchElevationsBatch([{ lat, lon }]);
   return res[0];
+}
+
+const VEHICLE_ROAD_TYPES = new Set([
+  'trunk',
+  'trunk_link',
+  'primary',
+  'primary_link',
+  'secondary',
+  'secondary_link',
+  'tertiary',
+  'tertiary_link',
+  'unclassified',
+  'residential',
+  'living_street',
+  'service',
+]);
+
+/**
+ * Queries the free OpenStreetMap Overpass API to find real road/trail intersections
+ * (nodes shared by >= 2 distinct highway ways) inside the tracks' bounding box.
+ */
+export async function fetchOsmIntersections(
+  points: Array<{ lat: number; lon: number }>
+): Promise<OsmIntersectionNode[]> {
+  if (points.length < 2) return [];
+
+  let south = Infinity;
+  let north = -Infinity;
+  let west = Infinity;
+  let east = -Infinity;
+
+  for (const p of points) {
+    if (p.lat < south) south = p.lat;
+    if (p.lat > north) north = p.lat;
+    if (p.lon < west) west = p.lon;
+    if (p.lon > east) east = p.lon;
+  }
+
+  // Pad bbox by ~120m
+  const pad = 0.0012;
+  south -= pad;
+  north += pad;
+  west -= pad;
+  east += pad;
+
+  // Guard against gigantic bounding boxes (> ~35 km span) to avoid Overpass timeouts
+  if (north - south > 0.35 || east - west > 0.45) {
+    return [];
+  }
+
+  const query = `[out:json][timeout:12];
+way["highway"]["highway"!~"proposed|construction|motorway|motorway_link|bus_guideway|raceway"](${south.toFixed(
+    5
+  )},${west.toFixed(5)},${north.toFixed(5)},${east.toFixed(5)});
+out body;
+>;
+out skel qt;`;
+
+  const endpoints = [
+    'https://overpass-api.de/api/interpreter',
+    'https://overpass.private.coffee/api/interpreter',
+    'https://overpass.kumi.systems/api/interpreter',
+  ];
+
+  let data: {
+    elements?: Array<{
+      type: string;
+      id: number;
+      lat?: number;
+      lon?: number;
+      nodes?: number[];
+      tags?: Record<string, string>;
+    }>;
+  } | null = null;
+
+  for (const endpoint of endpoints) {
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 13000);
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+          Accept: 'application/json',
+        },
+        body: `data=${encodeURIComponent(query)}`,
+        signal: controller.signal,
+      });
+      clearTimeout(timeoutId);
+      if (res.ok) {
+        data = await res.json();
+        break;
+      }
+    } catch {
+      // Try next mirror
+    }
+  }
+
+  if (!data?.elements) return [];
+
+  const nodeCoords = new Map<number, { lat: number; lon: number }>();
+  const nodeUsage = new Map<
+    number,
+    { count: number; branches: number; types: Set<string>; hasRoad: boolean }
+  >();
+
+  for (const el of data.elements) {
+    if (el.type === 'node' && typeof el.lat === 'number' && typeof el.lon === 'number') {
+      nodeCoords.set(el.id, { lat: el.lat, lon: el.lon });
+    }
+  }
+
+  for (const el of data.elements) {
+    if (el.type !== 'way' || !Array.isArray(el.nodes)) continue;
+    const hw = el.tags?.highway ?? 'path';
+    const isRoad = VEHICLE_ROAD_TYPES.has(hw);
+
+    for (let i = 0; i < el.nodes.length; i++) {
+      const nid = el.nodes[i];
+      const isEndpoint = i === 0 || i === el.nodes.length - 1;
+      // An interior node adds 2 branches (in + out), an endpoint adds 1 branch
+      const branchDelta = isEndpoint ? 1 : 2;
+      let entry = nodeUsage.get(nid);
+      if (!entry) {
+        entry = { count: 0, branches: 0, types: new Set<string>(), hasRoad: false };
+        nodeUsage.set(nid, entry);
+      }
+      entry.count += 1;
+      entry.branches += branchDelta;
+      entry.types.add(hw);
+      if (isRoad) entry.hasRoad = true;
+    }
+  }
+
+  const intersections: OsmIntersectionNode[] = [];
+  for (const [nid, info] of nodeUsage.entries()) {
+    // True junction: at least 3 outgoing branches (T, Y, X intersection)
+    // OR 2 ways meeting where one is a road and the other is a trail/path
+    const isTrueJunction =
+      info.branches >= 3 || (info.count >= 2 && info.hasRoad && info.types.size >= 2);
+    if (!isTrueJunction) continue;
+
+    const coords = nodeCoords.get(nid);
+    if (!coords) continue;
+
+    intersections.push({
+      id: nid,
+      lat: coords.lat,
+      lon: coords.lon,
+      wayCount: info.branches,
+      hasRoad: info.hasRoad,
+      highwayTypes: Array.from(info.types),
+    });
+  }
+
+  return intersections;
 }
