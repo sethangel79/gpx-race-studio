@@ -59,6 +59,71 @@ export interface RaceWaypoint {
   // Orientation réelle sur la carte (0° = Nord, 90° = Est, 180° = Sud, 270° = Ouest)
   incomingBearingDeg?: number;
   outgoingBearingDeg?: number;
+  // v02: rubriques opérationnelles signaleurs
+  debalisage?: string;
+  parking?: string;
+  schedule?: string;
+}
+
+export interface AppSettings {
+  activeLayer: MapLayerId;
+  routeProfile: RouteProfile;
+  unifiedColorView: boolean;
+  highlightOverlaps: boolean;
+  showKmMarkers: boolean;
+  kmInterval: number;
+  showDirectionArrows: boolean;
+  showJunctions: boolean;
+  showSignage: boolean;
+  showLogistics: boolean;
+  autoFetchPointElevation: boolean;
+  snapWaypointsToTrack: boolean;
+  // Contacts PC Course & métadonnées partagées sur les fiches signaleurs
+  organizerName: string;
+  pcCoursePhone: string;
+  emergencyPhone: string;
+  eventDate: string;
+  defaultDebalisageNote: string;
+}
+
+export type PaperFormat = 'a4' | 'a3' | 'a2' | 'a1' | 'a0';
+export type PaperOrientation = 'landscape' | 'portrait';
+
+export interface MapPdfExportOptions {
+  format: PaperFormat;
+  orientation: PaperOrientation;
+  gridCols: number;
+  gridRows: number;
+  overlapMm: number;
+  showCropMarks: boolean;
+  showMiniMap: boolean;
+  includeBaseMap: boolean;
+  baseMapLayer: MapLayerId;
+  selectedCourseIds: string[];
+  includeSignageArrows: boolean;
+  includeMarshals: boolean;
+  includeOtherWaypoints: boolean;
+  includeKmMarkers: boolean;
+  monochrome: boolean;
+  title: string;
+  subtitle: string;
+}
+
+export interface MarshalSheetExportOptions {
+  marshalIds: string[];
+  colorMode: 'color' | 'bw';
+  baseMapLayer: MapLayerId;
+  zoomLevel: number;
+  includeBaseMap: boolean;
+}
+
+export interface SavedProjectRecord {
+  id: string;
+  name: string;
+  updatedAt: string;
+  courseCount: number;
+  marshalCount: number;
+  snapshot: ProjectStateSnapshot;
 }
 
 export type MapLayerId =
@@ -236,6 +301,7 @@ export interface ProjectStateSnapshot {
   courses: CourseLayer[];
   activeCourseId: string;
   waypoints: RaceWaypoint[];
+  settings?: Partial<AppSettings>;
   // Legacy v00 compatibility when loading old JSON files
   segments?: TrackSegment[];
 }

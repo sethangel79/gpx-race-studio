@@ -337,6 +337,10 @@ export function generateRoadbookCsv(
     'Type / Signalétique',
     'Libellé',
     'Consignes / Détails',
+    'Horaires',
+    'Stationnement',
+    'Consignes de débalisage',
+    'Lien Google Maps',
     'Latitude',
     'Longitude',
     'Altitude (m)',
@@ -356,6 +360,9 @@ export function generateRoadbookCsv(
         : wp.riskLevel === 'medium'
         ? 'Modéré'
         : '';
+    const gmapsUrl = `https://www.google.com/maps/search/?api=1&query=${wp.lat.toFixed(
+      6
+    )},${wp.lon.toFixed(6)}`;
 
     return [
       courseName,
@@ -367,6 +374,10 @@ export function generateRoadbookCsv(
       meta.label,
       wp.name,
       wp.desc,
+      wp.schedule ?? '',
+      wp.parking ?? '',
+      wp.debalisage ?? '',
+      gmapsUrl,
       wp.lat.toFixed(6),
       wp.lon.toFixed(6),
       wp.ele !== undefined ? Math.round(wp.ele).toString() : '',

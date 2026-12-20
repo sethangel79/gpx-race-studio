@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Download,
-  FolderOpen,
+  HardDrive,
   Layers,
+  Map as MapIcon,
   MapPin,
   Maximize2,
   Milestone,
@@ -12,15 +13,18 @@ import {
   Pencil,
   Play,
   PlusCircle,
+  Printer,
   Redo2,
   Route,
-  Save,
   Scissors,
+  Settings,
+  ShieldCheck,
   SlidersHorizontal,
   Undo2,
   Upload,
 } from 'lucide-react';
 import {
+  AppSettings,
   CourseLayer,
   EditorMode,
   ExportOptions,
@@ -33,6 +37,7 @@ import {
   ProjectStateSnapshot,
   RaceWaypoint,
   RouteProfile,
+  SavedProjectRecord,
   TrackSegment,
   TrimPreview,
   WaypointCategory,
@@ -68,6 +73,16 @@ import {
 } from './utils/freeApis';
 import { createDemoProject } from './utils/demoData';
 import {
+  DEFAULT_APP_SETTINGS,
+  deleteSavedProject,
+  listSavedProjects,
+  loadAutoWorkspace,
+  loadSettings,
+  saveAutoWorkspace,
+  saveNamedProject,
+  saveSettings,
+} from './utils/storage';
+import {
   COURSE_COLORS,
   MAP_LAYERS,
   SEGMENT_COLORS,
@@ -85,8 +100,12 @@ import { ElevationProfile } from './components/ElevationProfile';
 import { ExportModal } from './components/ExportModal';
 import { LoopSpliceModal } from './components/LoopSpliceModal';
 import { MapContextMenu } from './components/MapContextMenu';
+import { MarshalsWorkspace } from './components/MarshalsWorkspace';
+import { PdfPrintModal } from './components/PdfPrintModal';
+import { ProjectsSettingsModal } from './components/ProjectsSettingsModal';
 
 type SidebarTab = 'courses' | 'segments' | 'waypoints' | 'display';
+type MainView = 'map' | 'marshals';
 
 interface ToastMsg {
   id: string;
@@ -140,29 +159,72 @@ export default function App() {
   const [past, setPast] = useState<ProjectStateSnapshot[]>([]);
   const [future, setFuture] = useState<ProjectStateSnapshot[]>([]);
 
-  // UI & Map states
+  // UI & Map states (initialized from persisted settings!)
+  const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
+  const [mainView, setMainView] = useState<MainView>('map');
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('courses');
-  const [activeLayer, setActiveLayer] = useState<MapLayerId>('ign_plan');
   const [editorMode, setEditorMode] = useState<EditorMode>('navigate');
   const [selectedSegmentId, setSelectedSegmentId] = useState<string | null>(null);
   const [selectedWaypointId, setSelectedWaypointId] = useState<string | null>(null);
   const [activeWaypointCategory, setActiveWaypointCategory] =
     useState<WaypointCategory>('sign_right');
-  const [snapWaypointsToTrack, setSnapWaypointsToTrack] = useState(true);
-  const [routeProfile, setRouteProfile] = useState<RouteProfile>('trail');
-
-  // Display options
-  const [unifiedColorView, setUnifiedColorView] = useState(false);
-  const [highlightOverlaps, setHighlightOverlaps] = useState(false);
-  const [showKmMarkers, setShowKmMarkers] = useState(true);
-  const [kmInterval, setKmInterval] = useState(1);
-  const [showDirectionArrows, setShowDirectionArrows] = useState(true);
-  const [showJunctions, setShowJunctions] = useState(true);
-  const [showSignage, setShowSignage] = useState(true);
-  const [showLogistics, setShowLogistics] = useState(true);
-  const [autoFetchPointElevation, setAutoFetchPointElevation] = useState(true);
   const [profileCollapsed, setProfileCollapsed] = useState(false);
+
+  // Derived persistent preferences helpers
+  const activeLayer = settings.activeLayer;
+  const routeProfile = settings.routeProfile;
+  const unifiedColorView = settings.unifiedColorView;
+  const highlightOverlaps = settings.highlightOverlaps;
+  const showKmMarkers = settings.showKmMarkers;
+  const kmInterval = settings.kmInterval;
+  const showDirectionArrows = settings.showDirectionArrows;
+  const showJunctions = settings.showJunctions;
+  const showSignage = settings.showSignage;
+  const showLogistics = settings.showLogistics;
+  const autoFetchPointElevation = settings.autoFetchPointElevation;
+  const snapWaypointsToTrack = settings.snapWaypointsToTrack;
+
+  const updateSettings = useCallback((patch: Partial<AppSettings>) => {
+    setSettings((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const setActiveLayer = (v: MapLayerId) => updateSettings({ activeLayer: v });
+  const setRouteProfile = (v: RouteProfile) => updateSettings({ routeProfile: v });
+  const setUnifiedColorView = (v: boolean) => updateSettings({ unifiedColorView: v });
+  const setHighlightOverlaps = (v: boolean) => updateSettings({ highlightOverlaps: v });
+  const setShowKmMarkers = (v: boolean | ((p: boolean) => boolean)) =>
+    setSettings((prev) => ({
+      ...prev,
+      showKmMarkers: typeof v === 'function' ? v(prev.showKmMarkers) : v,
+    }));
+  const setKmInterval = (v: number) => updateSettings({ kmInterval: v });
+  const setShowDirectionArrows = (v: boolean) =>
+    updateSettings({ showDirectionArrows: v });
+  const setShowJunctions = (v: boolean) => updateSettings({ showJunctions: v });
+  const setShowSignage = (v: boolean) => updateSettings({ showSignage: v });
+  const setShowLogistics = (v: boolean) => updateSettings({ showLogistics: v });
+  const setAutoFetchPointElevation = (v: boolean) =>
+    updateSettings({ autoFetchPointElevation: v });
+  const setSnapWaypointsToTrack = (v: boolean) =>
+    updateSettings({ snapWaypointsToTrack: v });
+
+  // Local projects & auto-save state
+  const [savedProjects, setSavedProjects] = useState<SavedProjectRecord[]>([]);
+  const [lastAutoSaveAt, setLastAutoSaveAt] = useState<string | null>(null);
+  const [workspaceHydrated, setWorkspaceHydrated] = useState(false);
+
+  // Modals (PDF / Print & Projects / Settings)
+  const [pdfModal, setPdfModal] = useState<{
+    open: boolean;
+    tab: 'map' | 'marshals';
+    marshalIds?: string[];
+    marshalColorMode: 'color' | 'bw';
+  }>({ open: false, tab: 'map', marshalColorMode: 'color' });
+  const [projectsModal, setProjectsModal] = useState<{
+    open: boolean;
+    tab: 'projects' | 'settings';
+  }>({ open: false, tab: 'projects' });
 
   // Interactive transient state
   const [trimPreview, setTrimPreview] = useState<TrimPreview | null>(null);
@@ -209,6 +271,73 @@ export default function App() {
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 4500);
   }, []);
+
+  // Persist AppSettings immediately on change
+  useEffect(() => {
+    saveSettings(settings);
+  }, [settings]);
+
+  // Restore auto-saved workspace & list of saved browser projects on boot
+  useEffect(() => {
+    let mounted = true;
+    (async () => {
+      try {
+        const [restored, projects] = await Promise.all([
+          loadAutoWorkspace(),
+          listSavedProjects(),
+        ]);
+        if (!mounted) return;
+        setSavedProjects(projects);
+        if (restored && Array.isArray(restored.courses) && restored.courses.length > 0) {
+          const hasData =
+            restored.courses.some((c) => c.segments.length > 0) ||
+            (restored.waypoints?.length ?? 0) > 0;
+          if (hasData) {
+            setCourseName(restored.courseName || 'Nouvel événement course');
+            setCourses(restored.courses);
+            setActiveCourseId(restored.activeCourseId || restored.courses[0].id);
+            setWaypoints(Array.isArray(restored.waypoints) ? restored.waypoints : []);
+            setFitBoundsToken((t) => t + 1);
+            setLastAutoSaveAt(
+              new Date().toLocaleTimeString('fr-FR', {
+                hour: '2-digit',
+                minute: '2-digit',
+              })
+            );
+          }
+        }
+      } finally {
+        if (mounted) setWorkspaceHydrated(true);
+      }
+    })();
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  // Auto-save full workspace to IndexedDB (debounced 650ms)
+  useEffect(() => {
+    if (!workspaceHydrated) return;
+    const timer = setTimeout(() => {
+      const snap: ProjectStateSnapshot = {
+        courseName,
+        courses,
+        activeCourseId,
+        waypoints,
+        settings,
+      };
+      saveAutoWorkspace(snap).then(() => {
+        setLastAutoSaveAt(
+          new Date().toLocaleTimeString('fr-FR', {
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+          })
+        );
+      });
+    }, 650);
+    return () => clearTimeout(timer);
+  }, [workspaceHydrated, courseName, courses, activeCourseId, waypoints, settings]);
 
   // Push current state snapshot to history before mutating
   const pushHistory = useCallback(() => {
@@ -1405,6 +1534,7 @@ export default function App() {
       courses,
       activeCourseId,
       waypoints: waypointsWithPk,
+      settings,
     };
     const safeName = (courseName || 'projet_course')
       .toLowerCase()
@@ -1414,7 +1544,44 @@ export default function App() {
       `${safeName}.tracecourse.json`,
       'application/json'
     );
-    showToast('Projet multi-calques sauvegardé en local (.json).', 'success');
+    showToast('Projet multi-calques + paramètres sauvegardé (.json).', 'success');
+  };
+
+  const handleSaveProjectToBrowser = async () => {
+    const snapshot: ProjectStateSnapshot = {
+      courseName,
+      courses,
+      activeCourseId,
+      waypoints: waypointsWithPk,
+      settings,
+    };
+    const existing = savedProjects.find(
+      (p) => p.name.toLowerCase() === (courseName.trim() || 'projet sans nom').toLowerCase()
+    );
+    await saveNamedProject(snapshot, existing?.id);
+    const updatedList = await listSavedProjects();
+    setSavedProjects(updatedList);
+    showToast(`Projet "${courseName}" enregistré dans le navigateur.`, 'success');
+  };
+
+  const handleLoadProjectFromBrowser = (record: SavedProjectRecord) => {
+    pushHistory();
+    const snap = record.snapshot;
+    setCourseName(snap.courseName || record.name);
+    setCourses(snap.courses);
+    setActiveCourseId(snap.activeCourseId || snap.courses[0]?.id || activeCourseId);
+    setWaypoints(Array.isArray(snap.waypoints) ? snap.waypoints : []);
+    if (snap.settings) {
+      updateSettings(snap.settings);
+    }
+    setFitBoundsToken((t) => t + 1);
+    showToast(`Projet "${record.name}" ouvert.`, 'success');
+  };
+
+  const handleDeleteProjectFromBrowser = async (id: string) => {
+    await deleteSavedProject(id);
+    setSavedProjects(await listSavedProjects());
+    showToast('Projet local supprimé.', 'info');
   };
 
   const handleLoadProjectJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1446,6 +1613,9 @@ export default function App() {
         throw new Error('Format de projet invalide');
       }
 
+      if (parsed.settings) {
+        updateSettings(parsed.settings);
+      }
       setWaypoints(Array.isArray(parsed.waypoints) ? parsed.waypoints : []);
       setFitBoundsToken((t) => t + 1);
       showToast(`Projet "${parsed.courseName}" chargé.`, 'success');
@@ -1550,11 +1720,11 @@ export default function App() {
               <div className="text-xs font-extrabold tracking-tight text-slate-900 flex items-center gap-1">
                 <span>TraceCourse Studio</span>
                 <span className="text-[9px] px-1 py-0.2 rounded bg-teal-100 text-teal-800 font-mono">
-                  v01
+                  v02
                 </span>
               </div>
               <div className="text-[10px] text-slate-500 font-medium">
-                Multi-parcours, Balisage & Signaleurs
+                Multi-parcours, Signaleurs &amp; PDF
               </div>
             </div>
           </div>
@@ -1566,8 +1736,41 @@ export default function App() {
             value={courseName}
             onChange={(e) => setCourseName(e.target.value)}
             aria-label="Nom de l'événement"
-            className="text-xs sm:text-sm font-semibold text-slate-800 bg-transparent hover:bg-slate-100 focus:bg-white focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 border border-transparent rounded-lg px-2 py-1 outline-none w-32 sm:w-48 truncate transition"
+            className="text-xs sm:text-sm font-semibold text-slate-800 bg-transparent hover:bg-slate-100 focus:bg-white focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 border border-transparent rounded-lg px-2 py-1 outline-none w-28 sm:w-44 truncate transition"
           />
+
+          {/* Main View Switcher: Carte & Parcours <-> Gestion Signaleurs */}
+          <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200 shrink-0">
+            <button
+              type="button"
+              onClick={() => setMainView('map')}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold transition ${
+                mainView === 'map'
+                  ? 'bg-white text-teal-800 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <MapIcon className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Carte</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setMainView('marshals')}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold transition ${
+                mainView === 'marshals'
+                  ? 'bg-white text-amber-800 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>Signaleurs</span>
+              {marshalCount > 0 && (
+                <span className="px-1.5 rounded-full bg-yellow-400 text-slate-950 font-mono text-[10px] font-black">
+                  {marshalCount}
+                </span>
+              )}
+            </button>
+          </div>
         </div>
 
         {/* Center: Active Course Pill + Live Metrics */}
@@ -1652,20 +1855,38 @@ export default function App() {
 
           <button
             type="button"
-            onClick={handleSaveProjectJson}
-            disabled={!anyTrackExists && waypoints.length === 0}
-            className="hidden sm:inline-flex p-1.5 rounded-lg text-slate-600 hover:bg-slate-100 disabled:opacity-30"
-            title="Sauvegarder le projet (.json)"
+            onClick={() => setProjectsModal({ open: true, tab: 'projects' })}
+            className="hidden sm:inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-slate-600 hover:bg-slate-100 text-xs font-semibold transition"
+            title="Projets enregistrés & sauvegarde d'état"
           >
-            <Save className="w-4 h-4" />
+            <HardDrive className="w-3.5 h-3.5 text-teal-700" />
+            <span className="hidden lg:inline">Projets</span>
           </button>
+
           <button
             type="button"
-            onClick={() => projectInputRef.current?.click()}
+            onClick={() => setProjectsModal({ open: true, tab: 'settings' })}
             className="hidden sm:inline-flex p-1.5 rounded-lg text-slate-600 hover:bg-slate-100"
-            title="Ouvrir un projet sauvegardé (.json)"
+            title="Paramètres & Contacts PC Course"
           >
-            <FolderOpen className="w-4 h-4" />
+            <Settings className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              setPdfModal({
+                open: true,
+                tab: mainView === 'marshals' ? 'marshals' : 'map',
+                marshalColorMode: 'color',
+              })
+            }
+            disabled={!anyTrackExists && waypoints.length === 0}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-40 text-slate-800 text-xs font-bold transition"
+            title="Imprimer ou exporter en PDF (Cartes A0–A4 multi-pages & Fiches Signaleurs A4)"
+          >
+            <Printer className="w-3.5 h-3.5 text-teal-700" />
+            <span className="hidden md:inline">Imprimer / PDF</span>
           </button>
 
           <button
@@ -1675,12 +1896,52 @@ export default function App() {
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-40 text-white text-xs font-bold shadow-xs transition"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>Exporter GPX</span>
+            <span>GPX</span>
           </button>
         </div>
       </header>
 
       {/* === MAIN WORKSPACE === */}
+      {mainView === 'marshals' ? (
+        <MarshalsWorkspace
+          courses={courses}
+          waypoints={waypointsWithPk}
+          settings={settings}
+          selectedMarshalId={selectedWaypointId}
+          isGeneratingAuto={isGeneratingAuto}
+          onSelectMarshal={(id) => setSelectedWaypointId(id)}
+          onUpdateWaypoint={handleUpdateWaypoint}
+          onDeleteWaypoint={handleDeleteWaypoint}
+          onMoveWaypoint={handleMoveWaypoint}
+          onPlaceMarshalAt={(lat, lon) =>
+            placeWaypointInternal('marshal', lat, lon, true)
+          }
+          onOptimizeAndRenumber={() => handleOptimizeExistingMarshals(40)}
+          onAutoDetectMarshals={() =>
+            handleGenerateAutoSignageAndMarshals({
+              generateArrows: false,
+              generateMarshals: true,
+              optimizeMarshals: true,
+              includeStraightAtIntersections: true,
+              useOsmIntersections: true,
+              turnAngleThreshold: 40,
+              minArrowSpacingMeters: 70,
+              marshalClusterRadiusMeters: 40,
+              scope: 'all_visible',
+            })
+          }
+          onUpdateSettings={updateSettings}
+          onOpenMarshalPdfModal={(ids, mode) =>
+            setPdfModal({
+              open: true,
+              tab: 'marshals',
+              marshalIds: ids,
+              marshalColorMode: mode ?? 'color',
+            })
+          }
+          onExportCsv={handleExportCsv}
+        />
+      ) : (
       <div className="flex-1 flex min-h-0 relative">
         {/* Left Sidebar */}
         {sidebarOpen && (
@@ -2152,6 +2413,7 @@ export default function App() {
           />
         </div>
       </div>
+      )}
 
       {/* Toast Stack */}
       <div className="fixed bottom-4 right-4 z-[1100] flex flex-col gap-2 pointer-events-none max-w-sm">
@@ -2217,6 +2479,41 @@ export default function App() {
         }
         onPreviewChange={setLoopSplicePreview}
         onApply={handleApplyLoopSplice}
+      />
+
+      {/* Print & PDF Export Modal (Maps A4-A0 Mosaic + Marshal Sheets A4) */}
+      <PdfPrintModal
+        isOpen={pdfModal.open}
+        initialTab={pdfModal.tab}
+        initialMarshalIds={pdfModal.marshalIds}
+        initialMarshalColorMode={pdfModal.marshalColorMode}
+        eventName={courseName}
+        courses={courses}
+        waypoints={waypointsWithPk}
+        settings={settings}
+        onClose={() => setPdfModal((p) => ({ ...p, open: false }))}
+        onNotify={showToast}
+      />
+
+      {/* Local Projects & Settings Modal */}
+      <ProjectsSettingsModal
+        isOpen={projectsModal.open}
+        initialTab={projectsModal.tab}
+        currentCourseName={courseName}
+        lastAutoSaveAt={lastAutoSaveAt}
+        savedProjects={savedProjects}
+        settings={settings}
+        onClose={() => setProjectsModal((p) => ({ ...p, open: false }))}
+        onSaveProjectToBrowser={handleSaveProjectToBrowser}
+        onLoadProjectFromBrowser={handleLoadProjectFromBrowser}
+        onDeleteProjectFromBrowser={handleDeleteProjectFromBrowser}
+        onExportJsonFile={handleSaveProjectJson}
+        onImportJsonFileClick={() => projectInputRef.current?.click()}
+        onUpdateSettings={updateSettings}
+        onResetSettings={() => {
+          setSettings({ ...DEFAULT_APP_SETTINGS });
+          showToast('Paramètres réinitialisés par défaut.', 'info');
+        }}
       />
 
       {/* Export Modal */}

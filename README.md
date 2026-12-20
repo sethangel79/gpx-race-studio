@@ -1,29 +1,30 @@
-# TraceCourse Studio — Fusion GPX, Calques Multi-Courses & Balisage (v01)
+# TraceCourse Studio — Fusion GPX, Calques Multi-Courses, Signaleurs & Export PDF (v02)
 
-Application web **100 % côté client, gratuite et open-source** conçue pour les organisateurs de courses à pied (route & trail) afin d'assembler plusieurs fichiers GPX, superposer plusieurs formats de courses (5 km, 10 km, 25 km, 42 km…), générer automatiquement le balisage aux couleurs de chaque course et optimiser les postes de signaleurs.
+Application web **100 % côté client, gratuite et open-source** conçue pour les organisateurs de courses à pied (route & trail) afin d'assembler des fichiers GPX, gérer plusieurs parcours superposés, organiser le balisage et les signaleurs, et générer des plans PDF haute définition (A0 à A4, mosaïque multi-pages) ainsi que des fiches signaleurs A4.
 
-## Nouveautés v01
+## Nouveautés v02
 
-- **Gestion de calques multi-parcours** (`5 km`, `10 km`, `25 km`, `42 km`…) :
-  - Superposition simultanée sur la carte avec **couleur dédiée par course** (modifiable à la volée).
-  - **Vérification automatique de superposition** : taux de recouvrement, distance commune, **écart latéral moyen en mètres**, surlignage des tronçons communs et détection des **points de bifurcation / regroupement** cliquables.
-- **Flèches automatiques aux intersections — aux couleurs de chaque course** :
-  - Détection des intersections réelles **OpenStreetMap (API gratuite Overpass)** + bifurcations multi-courses + auto-croisements + virages marqués.
-  - Pose automatique des flèches (`⬅️`, `➡️`, `⬆️`, `↩️`) portant la **couleur et le badge de chaque parcours**.
-- **Postes de signaleurs numérotés (`S1`, `S2`, `S3`…) & Optimisation multi-courses** :
-  - Placement automatique d'un poste de signaleur numéroté à chaque intersection présentant un **risque de perte ou de sécurité** (bifurcation entre courses, traversée de route, carrefour multi-branches, auto-croisement, virage serré).
-  - **Mutualisation / optimisation** : fusionne les postes proches entre plusieurs courses en **un seul signaleur partagé** avec pastilles couleurs et consignes précises par parcours (affiche le nombre de signaleurs économisés).
-  - Export **Roadbook & Plan Signaleurs (.CSV)** incluant N° de poste, parcours couverts, niveau de risque, PK et consignes.
+- **Impression & Export PDF — Cartes (formats A4, A3, A2, A1, A0)** :
+  - Choix complet des éléments à exporter : sélection d'une ou plusieurs courses/traces, fond de carte (ou fond blanc), flèches directionnelles, postes signaleurs, autres waypoints, repères kilométriques, mode Noir & Blanc.
+  - **Découpe multi-pages / mosaïque assemblable** (`N × M` feuilles) avec chevauchement configurable (ex. 10 mm), traits de coupe, repères de grille (`A1`, `A2`, `B1`, `B2`…) et renvois vers les feuilles voisines.
+  - **Mini-carte d'ensemble en haut à droite** de chaque feuille avec un cadre rouge entourant la zone zoomée de la page.
+- **Export Fiches Signaleurs A4 (PDF couleur sobre & Impression Noir & Blanc optimisée)** :
+  - Export individuel ou lot complet (1 page A4 par poste).
+  - Inclut : **zoom haute définition sur le carrefour**, **mini-carte de situation globale**, **coordonnées GPS (décimal + DMS)**, **lien Google Maps cliquable** et **QR code scannable** ouvrant directement le poste dans Google Maps.
+  - **Schéma vectoriel directionnel sur chaque page** (rose des vents N/E/S/O + flèches d'arrivée en pointillés et de sortie pleines pour **chaque course**, avec tableau récapitulatif PK / arrivée / direction).
+  - Blocs dédiés : **Consignes au poste**, **Horaires**, **Stationnement**, **Consignes de débalisage** et **Contacts PC Course / Secours**.
+- **Page dédiée « Signaleurs »** :
+  - Vue principale éditable en ligne (modification rapide du **numéro S#**, nom, risque, courses couvertes, consignes, **horaires**, **stationnement**, **consignes de débalisage**) + **carte synchronisée à droite** avec déplacement direct des postes.
+- **Persistance automatique & Gestionnaire de Projets / Paramètres** :
+  - Sauvegarde automatique dans le navigateur (IndexedDB / `localStorage`) des paramètres, contacts PC Course et de l'état complet de l'application (restauré automatiquement à la réouverture).
+  - Gestionnaire multi-projets intégré au navigateur + export/import `.tracecourse.json`.
 
-## Fonctionnalités v00 incluses
+## Fonctionnalités v00 & v01 incluses
 
-- Import multi-GPX (`<trk>`, `<rte>`, `<wpt>`), réordonnancement, inversion, découpe, rognage visuel, simplification **Douglas-Peucker**.
-- **Insertion de boucle / variante** en cours de parcours (ex. sortie au km 15, boucle de 20 km, retour au km 12) avec recalcul automatique des km sans fausse liaison.
-- **Menus contextuels au clic droit** sur la carte, les tracés, les points d'édition, les waypoints et les cartes du panneau latéral.
-- **Routage automatique gratuit** : BRouter (Trail/Sentiers) & OSRM (Route/Bitume).
-- **6 fonds de carte gratuits sans clé API** : Plan IGN v2, OpenTopoMap, OpenStreetMap, CyclOSM, IGN Satellite/Ortho, Esri Satellite + repères kilométriques (PK).
-- **Profil altimétrique interactif** + enrichissement gratuit des altitudes (IGN Géoplateforme Altimétrie / Open-Meteo).
-- **Export GPX 1.1** (trace unique ou segments distincts, calque actif ou tous les calques visibles) + sauvegarde/chargement local (`.json`).
+- Gestion de calques multi-parcours (`5 km`, `10 km`, `25 km`, `42 km`…) avec couleurs dédiées et vérification automatique des superpositions / bifurcations.
+- Placement automatique des flèches aux intersections (OpenStreetMap Overpass + bifurcations + virages) orientées dans le sens réel de la course et colorées par parcours.
+- Placement automatique et optimisation/mutualisation multi-courses des postes de signaleurs numérotés (`S1`, `S2`…).
+- Fusion multi-GPX, insertion de boucles/variantes avec recalcul automatique des km, menus contextuels au clic droit, routage gratuit BRouter/OSRM, altimétrie IGN/Open-Meteo, profil altimétrique interactif, export GPX 1.1 & Roadbook CSV.
 
 ## Lancer en local
 

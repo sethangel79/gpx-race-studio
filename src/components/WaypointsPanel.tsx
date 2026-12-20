@@ -564,6 +564,38 @@ export const WaypointsPanel: React.FC<WaypointsPanelProps> = ({
             placeholder="Consignes bénévoles / matériel…"
             className="w-full px-2 py-1 text-xs bg-white border border-slate-300 rounded-lg focus:border-teal-500 outline-none resize-none"
           />
+
+          {selectedWp.category === 'marshal' && (
+            <div className="space-y-1.5 pt-0.5">
+              <input
+                type="text"
+                value={selectedWp.schedule ?? ''}
+                onChange={(e) =>
+                  onUpdateWaypoint(selectedWp.id, { schedule: e.target.value })
+                }
+                placeholder="Horaires (ex. 08h15–11h30)"
+                className="w-full px-2 py-1 text-xs bg-white border border-slate-300 rounded-lg focus:border-teal-500 outline-none"
+              />
+              <input
+                type="text"
+                value={selectedWp.parking ?? ''}
+                onChange={(e) =>
+                  onUpdateWaypoint(selectedWp.id, { parking: e.target.value })
+                }
+                placeholder="Stationnement (ex. Parking mairie à 150 m)"
+                className="w-full px-2 py-1 text-xs bg-white border border-slate-300 rounded-lg focus:border-teal-500 outline-none"
+              />
+              <textarea
+                rows={2}
+                value={selectedWp.debalisage ?? ''}
+                onChange={(e) =>
+                  onUpdateWaypoint(selectedWp.id, { debalisage: e.target.value })
+                }
+                placeholder="Consignes de débalisage après le serre-file…"
+                className="w-full px-2 py-1 text-xs bg-white border border-slate-300 rounded-lg focus:border-teal-500 outline-none resize-none"
+              />
+            </div>
+          )}
         </div>
       )}
 
